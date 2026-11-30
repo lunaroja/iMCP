@@ -161,11 +161,22 @@ final class ContactPhotoEditor: @unchecked Sendable {
         ])
         request.unifyResults = false
         request.predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
-        let normalized = Self.normalizedPhone(phone)
+        return try Self.uniqueContact(matching: phone) { visit in
+            try store.enumerateContacts(with: request) { contact, stop in
+                visit(contact, stop)
+            }
+        }
+    }
+
+    static func uniqueContact(
+        matching phone: String,
+        enumerate: (_ visit: (CNContact, UnsafeMutablePointer<ObjCBool>) -> Void) throws -> Void
+    ) throws -> CNContact {
+        guard let normalized = normalizedPhone(phone) else { throw Failure.noUniqueMatch }
         var matches: [CNContact] = []
         do {
-            try store.enumerateContacts(with: request) { contact, stop in
-                if contact.phoneNumbers.contains(where: { Self.normalizedPhone($0.value.stringValue) == normalized }) {
+            try enumerate { contact, stop in
+                if contact.phoneNumbers.contains(where: { normalizedPhone($0.value.stringValue) == normalized }) {
                     matches.append(contact)
                     stop.pointee = ObjCBool(matches.count > 1)
                 }

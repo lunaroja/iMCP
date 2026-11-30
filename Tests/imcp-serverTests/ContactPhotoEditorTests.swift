@@ -1,3 +1,4 @@
+import Contacts
 import XCTest
 
 final class ContactPhotoEditorTests: XCTestCase {
@@ -9,6 +10,42 @@ final class ContactPhotoEditorTests: XCTestCase {
         XCTAssertNil(normalize("202+5550104"))
         XCTAssertNil(normalize("555"))
         XCTAssertNil(normalize("２０２５５５０１０４"))
+    }
+
+    func testExactMatchAcceptsOnlyOneContactAndStopsAtAmbiguity() throws {
+        let phone = "+1 (202) 555-0104"
+        func contact(_ value: String) -> CNContact {
+            let contact = CNMutableContact()
+            contact.phoneNumbers = [
+                CNLabeledValue(label: CNLabelPhoneNumberMobile, value: CNPhoneNumber(stringValue: value))
+            ]
+            return contact
+        }
+        let first = contact(phone)
+        let duplicate = contact("1 202.555.0104")
+        let suffixOnly = contact("2025550104")
+
+        var visited = 0
+        func match(_ candidates: [CNContact]) throws -> CNContact {
+            try ContactPhotoEditor.uniqueContact(matching: phone) { visit in
+                for candidate in candidates {
+                    visited += 1
+                    var stop: ObjCBool = false
+                    visit(candidate, &stop)
+                    if stop.boolValue { break }
+                }
+            }
+        }
+
+        XCTAssertTrue(try match([suffixOnly, first]) === first)
+        XCTAssertThrowsError(try match([suffixOnly])) {
+            XCTAssertEqual($0.localizedDescription, "The authorized phone did not match exactly one existing card.")
+        }
+        visited = 0
+        XCTAssertThrowsError(try match([first, duplicate, suffixOnly])) {
+            XCTAssertEqual($0.localizedDescription, "The authorized phone did not match exactly one existing card.")
+        }
+        XCTAssertEqual(visited, 2)
     }
 
     func testLookupRefusesCallerSuppliedContactFields() async {
