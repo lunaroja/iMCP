@@ -80,6 +80,7 @@ private let contactProperties: OrderedDictionary<String, JSONSchema> = [
 final class ContactsService: Service {
     private let contactStore = CNContactStore()
     private let contactStoreQueue = DispatchQueue(label: "iMCP.contacts", qos: .utility)
+    private let photoEditor = ContactPhotoEditor()
 
     static let shared = ContactsService()
 
@@ -133,6 +134,9 @@ final class ContactsService: Service {
     }
 
     var tools: [Tool] {
+        photoEditor.lookupTool
+        photoEditor.replaceTool
+
         Tool(
             name: "contacts_me",
             description:

@@ -422,6 +422,10 @@ final class ServerController: ObservableObject {
             where !UserDefaults.standard.bool(forKey: NotesCreation.enabledKey(for: name)) {
                 tools.insert(name)
             }
+            for name in ContactPhotoEditor.toolNames
+            where !UserDefaults.standard.bool(forKey: ContactPhotoEditor.enabledKey(for: name)) {
+                tools.insert(name)
+            }
             return tools
         }
         set {
@@ -449,6 +453,9 @@ final class ServerController: ObservableObject {
         }
         if NotesCreation.toolNames.contains(name) {
             UserDefaults.standard.set(enabled, forKey: NotesCreation.enabledKey(for: name))
+        }
+        if ContactPhotoEditor.toolNames.contains(name) {
+            UserDefaults.standard.set(enabled, forKey: ContactPhotoEditor.enabledKey(for: name))
         }
         disabledTools = tools
     }

@@ -633,6 +633,24 @@ For this project, we created what became
 for Model Context Protocol servers and clients.
 The app uses this package to handle proxied requests from MCP clients.
 
+### Replace a contact photo
+
+In **Settings → Contacts**, grant iMCP access through the macOS Contacts prompt.
+Enter the exact phone number on the saved card under **Contact Photo Target**.
+Include its country code if present on the card. Enable **Check Contact Photo
+Target** and **Replace Contact Photo**. Both tools start off.
+
+Ask a trusted client to look up the configured card and then replace its photo.
+iMCP matches one existing card, gives the client a short-lived revision, and
+opens a file picker on the Mac. Check the name in the picker and choose a JPEG
+or PNG up to 4 MiB and 2048 pixels per side. The phone number and the chosen file
+stay on the Mac during the MCP exchange. The tool reports whether it verified
+the photo in Contacts on the Mac. Check iCloud sync on the other device.
+
+Clear the phone number or turn off the photo tools to revoke this operation.
+Remove a client's trust under **Settings → Clients** or revoke iMCP's Contacts
+permission in macOS **System Settings → Privacy & Security → Contacts**.
+
 ### iMessage sending
 
 In **Settings → Messages**, enable **Send iMessage** to expose

@@ -42,6 +42,10 @@ struct ServiceSettingsView: View {
                 FindMyPeopleSettings()
             }
 
+            if isOn, config.service is ContactsService {
+                ContactPhotoTargetSettings()
+            }
+
             Section {
                 ForEach(config.service.tools, id: \.name) { tool in
                     Toggle(isOn: toolBinding(tool.name)) {
@@ -117,6 +121,22 @@ struct ServiceSettingsView: View {
             stop = true
         }
         return sentence
+    }
+}
+
+private struct ContactPhotoTargetSettings: View {
+    @AppStorage(ContactPhotoEditor.phoneSetting) private var phone = ""
+
+    var body: some View {
+        Section {
+            SecureField("Exact target phone number", text: $phone)
+        } header: {
+            Text("Contact Photo Target")
+        } footer: {
+            Text(
+                "Use the country code if the card includes it. Only this existing card can be selected for photo replacement. Clear the number to revoke the target."
+            )
+        }
     }
 }
 
