@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A11F00000000000000000021 /* iMessage in Frameworks */ = {isa = PBXBuildFile; productRef = A11F00000000000000000020 /* iMessage */; };
+		A11F00000000000000000013 /* ../../App/Services/MessageSend.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11F00000000000000000003 /* ../../App/Services/MessageSend.swift */; };
+		A11F00000000000000000012 /* ../../App/Services/Messages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11F00000000000000000002 /* ../../App/Services/Messages.swift */; };
+		A11F00000000000000000011 /* MessagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11F00000000000000000001 /* MessagesTests.swift */; };
 		A40200000000000000000002 /* ../../App/Services/ManagedHomeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40100000000000000000002 /* ../../App/Services/ManagedHomeClient.swift */; };
 		A40200000000000000000001 /* ../../Shared/Home/ManagedHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A40100000000000000000001 /* ../../Shared/Home/ManagedHome.swift */; };
 		158948D22D0E610E83A4433C /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = B75D49165A453E912E36DBFE /* Sparkle */; };
@@ -168,6 +172,9 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A11F00000000000000000003 /* ../../App/Services/MessageSend.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/MessageSend.swift; sourceTree = "<group>"; };
+		A11F00000000000000000002 /* ../../App/Services/Messages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Messages.swift; sourceTree = "<group>"; };
+		A11F00000000000000000001 /* MessagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesTests.swift; sourceTree = "<group>"; };
 		A40100000000000000000002 /* ../../App/Services/ManagedHomeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ManagedHomeClient.swift; sourceTree = "<group>"; };
 		A40100000000000000000001 /* ../../Shared/Home/ManagedHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../Shared/Home/ManagedHome.swift; sourceTree = "<group>"; };
 		6A5CFBBEC66BC8CDA9D65496 /* imcp-serverTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "imcp-serverTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -319,6 +326,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11F00000000000000000021 /* iMessage in Frameworks */,
 				A30000000000000000000030 /* MCP in Frameworks */,
 				A30000000000000000000031 /* JSONSchema in Frameworks */,
 				A30000000000000000000032 /* Ontology in Frameworks */,
@@ -428,6 +436,9 @@
 				D2E1A00000000000000000C3 /* ../../App/Services/Reminders.swift */,
 				D2E1A00000000000000000D3 /* ../../App/Extensions/AppKit+Extensions.swift */,
 				D2E1A00000000000000000E3 /* ../../App/Extensions/EventKit+Extensions.swift */,
+				A11F00000000000000000001 /* MessagesTests.swift */,
+				A11F00000000000000000002 /* ../../App/Services/Messages.swift */,
+				A11F00000000000000000003 /* ../../App/Services/MessageSend.swift */,
 				A50000000000000000000010 /* MailTests.swift */,
 				C30900000000000000000010 /* ContactPhotoEditorTests.swift */,
 				C30900000000000000000011 /* ../../App/Services/ContactPhotoEditor.swift */,
@@ -537,6 +548,7 @@
 				A20000000000000000000011 /* JSONSchema */,
 				A20000000000000000000012 /* Ontology */,
 				DCE061F8A68D0CD546D919E2 /* ServiceLifecycle */,
+				A11F00000000000000000020 /* iMessage */,
 				A50000000000000000000040 /* Envelope */,
 				D1E000000000000000000040 /* TopoText */,
 				1CD6B9E157EEC273F178543D /* ServiceLifecycleTestKit */,
@@ -821,6 +833,9 @@
 				D2E1A00000000000000000C4 /* ../../App/Services/Reminders.swift in Sources */,
 				D2E1A00000000000000000D4 /* ../../App/Extensions/AppKit+Extensions.swift in Sources */,
 				D2E1A00000000000000000E4 /* ../../App/Extensions/EventKit+Extensions.swift in Sources */,
+				A11F00000000000000000011 /* MessagesTests.swift in Sources */,
+				A11F00000000000000000012 /* ../../App/Services/Messages.swift in Sources */,
+				A11F00000000000000000013 /* ../../App/Services/MessageSend.swift in Sources */,
 				A50000000000000000000020 /* MailTests.swift in Sources */,
 				C30900000000000000000020 /* ContactPhotoEditorTests.swift in Sources */,
 				C30900000000000000000021 /* ../../App/Services/ContactPhotoEditor.swift in Sources */,
@@ -1503,6 +1518,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		A11F00000000000000000020 /* iMessage */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F809556C2D7888920055B911 /* XCRemoteSwiftPackageReference "Madrid" */;
+			productName = iMessage;
+		};
 		1CD6B9E157EEC273F178543D /* ServiceLifecycleTestKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = F825BDBD2D9AD00E0063ADD7 /* XCRemoteSwiftPackageReference "swift-service-lifecycle" */;

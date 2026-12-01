@@ -914,6 +914,13 @@ leaves that log unreadable, so the newest messages were missing until then.
 If you granted `chat.db` with an earlier version, Messages keeps working from the last checkpoint;
 switch Messages off and on in the iMCP menu to grant the folder instead.
 
+Each message returned by `messages_fetch` may include a `transport` string
+based on that message's stored service. Recognized values are `iMessage`, `RCS`,
+`SMS/MMS` (stored as `SMS`, which can cover both SMS and MMS), and `MMS` (if
+explicitly stored). Missing or unfamiliar services leave the field out. A single
+conversation can contain several transports. Conversation IDs and attachments
+do not determine the transport.
+
 For native iMessage threads, pass a message UUID as `threadRootId` alongside
 `chatId` to `messages_fetch`. The result is the subset of matching replies
 whose stored thread root belongs to that conversation. Each result includes

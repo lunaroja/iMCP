@@ -137,10 +137,19 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     var tools: [Tool] {
+        makeFetchTool {
+            try await self.activate(offeringUpgrade: false)
+            return try self.openDatabase()
+        }
+        attachmentReadTool
+        MessageSend.tool
+    }
+
+    func makeFetchTool(openDatabase: @escaping @Sendable () async throws -> DatabaseAccess) -> Tool {
         Tool(
             name: "messages_fetch",
             description:
-                "Fetch messages from the Messages app. Each message names the conversation it belongs to (isPartOf). The first message from each conversation includes its name and participants; later messages give only its @id.",
+                "Fetch messages from the Messages app. A message includes its stored transport when recognized (iMessage, RCS, SMS/MMS, or explicit MMS). Each message names the conversation it belongs to (isPartOf). The first message from each conversation includes its name and participants; later messages give only its @id.",
             inputSchema: .object(
                 properties: [
                     "participants": .array(
@@ -190,9 +199,6 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 openWorldHint: false
             )
         ) { arguments in
-            log.debug("Starting message fetch with arguments: \(arguments)")
-            try await self.activate(offeringUpgrade: false)
-
             let participants =
                 arguments["participants"]?.arrayValue?.compactMap({
                     $0.stringValue
@@ -251,12 +257,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             let includeAttachments = arguments["attachments"]?.boolValue ?? false
 
             // The grant must stay open until the last read: SQLite opens the write-ahead log lazily.
-            let access = try self.openDatabase()
+            let access = try await openDatabase()
             defer { access.stop() }
             let db = access.database
             var messages: [[String: Value]] = []
 
-            log.debug("Fetching handles for participants: \(participants)")
             let handles = try db.fetchParticipant(matching: participants)
 
             log.debug(
@@ -374,6 +379,13 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 messages.append(object)
             }
 
+            let transports = self.messageTransports(for: messages.compactMap { $0["@id"]?.stringValue }, in: access)
+            for index in messages.indices {
+                if let id = messages[index]["@id"]?.stringValue, let transport = transports[id] {
+                    messages[index]["transport"] = .string(transport)
+                }
+            }
+
             log.debug("Successfully fetched \(messages.count) messages")
             return [
                 "@context": "https://schema.org",
@@ -381,7 +393,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 "hasPart": Value.array(messages.map({ .object($0) })),
             ]
         }
+    }
 
+    private var attachmentReadTool: Tool {
         Tool(
             name: "messages_attachment_read",
             description:
@@ -431,7 +445,43 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
             }
             return try self.readAttachment(id: id, maxBytes: maxBytes)
         }
-        MessageSend.tool
+    }
+
+    /// Madrid reads message.service but does not expose it on Message. Look up
+    /// only the returned rows, batching bindings below SQLite's variable limit.
+    private func messageTransports(for ids: [String], in access: DatabaseAccess) -> [String: String] {
+        guard !ids.isEmpty else { return [:] }
+        do {
+            let raw = try RawDatabase(access)
+            defer { raw.close() }
+            var transports: [String: String] = [:]
+            for offset in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = Array(ids[offset ..< min(offset + 500, ids.count)])
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                try raw.query(
+                    "SELECT guid, service FROM message WHERE guid IN (\(placeholders))",
+                    bindings: chunk
+                ) { row in
+                    guard let id = RawDatabase.text(row, 0), sqlite3_column_type(row, 1) == SQLITE_TEXT,
+                        let value = sqlite3_column_text(row, 1)
+                    else { return }
+                    let bytes = UnsafeBufferPointer(start: value, count: Int(sqlite3_column_bytes(row, 1)))
+                    switch String(decoding: bytes, as: UTF8.self).lowercased() {
+                    case "imessage": transports[id] = "iMessage"
+                    case "rcs": transports[id] = "RCS"
+                    case "sms": transports[id] = "SMS/MMS"
+                    case "mms": transports[id] = "MMS"
+                    default: break
+                    }
+                }
+            }
+            return transports
+        } catch {
+            // Metadata is additive. The original fetch remains usable if the
+            // second read-only connection fails.
+            log.debug("Message transport metadata unavailable")
+            return [:]
+        }
     }
 
     /// Messages stores the original root on each reply, even for nested replies.
@@ -754,8 +804,8 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
         }
     }
 
-    /// A second, read-only SQLite connection on the same grant, for the tables the iMessage
-    /// package does not model (attachments). It uses `immutable=1` whenever the package does:
+    /// A second, read-only SQLite connection on the same grant, for fields and tables the
+    /// iMessage package does not expose. It uses `immutable=1` whenever the package does:
     /// a `.file` grant, or a default path whose write-ahead log is unreadable.
     private final class RawDatabase {
         private var handle: OpaquePointer?
@@ -935,11 +985,11 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
     }
 
     /// An open connection and the security scope it reads through.
-    private struct DatabaseAccess {
+    struct DatabaseAccess {
         let database: iMessage.Database
         /// Where `database` was opened.
         let path: String
-        fileprivate let scopedURL: URL?
+        let scopedURL: URL?
 
         /// Whether `database` was opened without its write-ahead log.
         /// Other connections on the same file must open it the same way,
