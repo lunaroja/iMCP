@@ -18,7 +18,7 @@
 	<key>LSMultipleInstancesProhibited</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>iMCP uses Apple Events for Music playback, to send iMessages you confirm, and to create notes and folders when you enable those tools.</string>
+	<string>iMCP uses Apple Events for Music playback, to send iMessages, and to create notes and folders when Notes writes are enabled.</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>iMCP uses Apple Music access to search the Apple Music catalog.</string>
 	<key>NSBonjourServices</key>

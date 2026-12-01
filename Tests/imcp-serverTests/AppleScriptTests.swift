@@ -59,8 +59,7 @@ final class AppleScriptTests: XCTestCase {
         let text = "quotes: \" and \\ and emoji 📝\nreturn false"
         let result = try await NSAppleScript.execute(
             "on echoText(theText)\nreturn theText\nend echoText",
-            handler: "echoText",
-            arguments: [text]
+            calling: .init("echoText", [.string(text)])
         )
         XCTAssertEqual(result.stringValue, text)
     }
@@ -71,7 +70,7 @@ final class AppleScriptTests: XCTestCase {
         let script = Task {
             try await NSAppleScript.execute(
                 "return true",
-                beforeExecution: {
+                beforeSending: {
                     entered.fulfill()
                     release.wait()
                 }
@@ -111,7 +110,7 @@ final class AppleScriptTests: XCTestCase {
     func testAuthorizationCanRejectQueuedScript() async throws {
         struct Rejected: Error {}
         do {
-            _ = try await NSAppleScript.execute("return true", beforeExecution: { throw Rejected() })
+            _ = try await NSAppleScript.execute("return true", beforeSending: { throw Rejected() })
             XCTFail("expected authorization failure")
         } catch {
             XCTAssertTrue(error is Rejected)
@@ -151,17 +150,99 @@ final class AppleScriptTests: XCTestCase {
     func testNotesDestinationComparisonIsExact() async throws {
         let match = try await NSAppleScript.execute(
             NotesCreation.script,
-            handler: "exactName",
-            arguments: ["Café - [test]", "Café - [test]"]
+            calling: .init("exactName", ["Café - [test]", "Café - [test]"].map { .string($0) })
         )
         XCTAssertTrue(match.booleanValue)
         for different in ["café - [test]", "Cafe - [test]", "Café -[test]", "Café – [test]"] {
             let mismatch = try await NSAppleScript.execute(
                 NotesCreation.script,
-                handler: "exactName",
-                arguments: ["Café - [test]", different]
+                calling: .init("exactName", ["Café - [test]", different].map { .string($0) })
             )
             XCTAssertFalse(mismatch.booleanValue)
+        }
+    }
+
+    /// A handler receives hostile text as a value: the script that would run it never does.
+    func testHandlerParametersAreValuesNotScriptSource() async throws {
+        let hostile = "\" & (do shell script \"touch /tmp/imcp-should-not-exist\") & \"\\"
+        let echoed = try await NSAppleScript.execute(
+            """
+            on echo(valueOne, valueTwo)
+                return valueOne & "|" & valueTwo
+            end echo
+            """,
+            calling: NSAppleScript.Subroutine("echo", [.string(hostile), .string("a\nb")])
+        )
+        XCTAssertEqual(echoed.stringValue, hostile + "|a\nb")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: "/tmp/imcp-should-not-exist"))
+    }
+
+    func testSubroutineEventEncodesTypedParameters() throws {
+        let code: FourCharCode = 0x694D_7367  // 'iMsg'
+        let event = NSAppleScript.Subroutine(
+            "SendItem",
+            [.string("hello"), .boolean(true), .strings(["a", "b"]), .enumCode(code)]
+        ).event()
+
+        XCTAssertEqual(event.paramDescriptor(forKeyword: 0x736E_616D)?.stringValue, "senditem")
+        let args = try XCTUnwrap(event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)))
+        XCTAssertEqual(args.numberOfItems, 4)
+        XCTAssertEqual(args.atIndex(1)?.stringValue, "hello")
+        XCTAssertEqual(args.atIndex(2)?.booleanValue, true)
+        XCTAssertEqual(args.atIndex(3)?.numberOfItems, 2)
+        XCTAssertEqual(args.atIndex(3)?.atIndex(1)?.stringValue, "a")
+        XCTAssertEqual(args.atIndex(3)?.atIndex(2)?.stringValue, "b")
+        XCTAssertEqual(args.atIndex(4)?.enumCodeValue, code)
+    }
+
+    func testBeforeSendingRunsImmediatelyBeforeTheScript() async throws {
+        let marker = OSAllocatedUnfairLock(initialState: 0)
+        let result = try await NSAppleScript.execute("return 7") {
+            marker.withLock { $0 = 1 }
+        }
+        XCTAssertEqual(result.int32Value, 7)
+        XCTAssertEqual(marker.withLock { $0 }, 1)
+
+        struct Stop: Error {}
+        do {
+            _ = try await NSAppleScript.execute("error \"ran\" number 1") { throw Stop() }
+            XCTFail("expected the hook's error")
+        } catch {
+            XCTAssertTrue(error is Stop, "\(error)")
+        }
+    }
+
+    func testCancelledTasksSkipTheHook() async {
+        let called = OSAllocatedUnfairLock(initialState: false)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await NSAppleScript.execute("return 2") { called.withLock { $0 = true } }
+                .int32Value
+        }
+        _ = try? await task.value
+        XCTAssertFalse(called.withLock { $0 })
+    }
+
+    /// A task cancelled while the hook is running must not start the script.
+    func testCancellingDuringTheHookStopsTheScript() async throws {
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let task = Task {
+            try await NSAppleScript.execute("return 3") {
+                entered.signal()
+                release.wait()
+            }.int32Value
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the hook never ran")
+        task.cancel()
+        release.signal()
+        do {
+            _ = try await task.value
+            XCTFail("the script ran after the task was cancelled during the hook")
+        } catch is CancellationError {
+            // expected
+        } catch {
+            XCTFail("unexpected error: \(error)")
         }
     }
 }

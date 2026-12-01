@@ -54,6 +54,7 @@ enum ServiceRegistry {
             CaptureService.shared,
             ContactsService.shared,
             FindMyPeopleService.shared,
+            FilesService.shared,
             HomeService.shared,
             LocationService.shared,
             MapsService.shared,
@@ -62,6 +63,7 @@ enum ServiceRegistry {
             MusicService.shared,
             NotesService.shared,
             PhoneService.shared,
+            PhotosService.shared,
             RemindersService.shared,
             ShortcutsService.shared,
             UtilitiesService.shared,
@@ -81,6 +83,7 @@ enum ServiceRegistry {
         captureEnabled: Binding<Bool>,
         contactsEnabled: Binding<Bool>,
         findMyPeopleEnabled: Binding<Bool>,
+        filesEnabled: Binding<Bool>,
         homeEnabled: Binding<Bool>,
         locationEnabled: Binding<Bool>,
         mapsEnabled: Binding<Bool>,
@@ -89,6 +92,7 @@ enum ServiceRegistry {
         musicEnabled: Binding<Bool>,
         notesEnabled: Binding<Bool>,
         phoneEnabled: Binding<Bool>,
+        photosEnabled: Binding<Bool>,
         remindersEnabled: Binding<Bool>,
         shortcutsEnabled: Binding<Bool>,
         utilitiesEnabled: Binding<Bool>,
@@ -128,6 +132,15 @@ enum ServiceRegistry {
                 color: .green,
                 service: FindMyPeopleService.shared,
                 binding: findMyPeopleEnabled
+
+            ),
+            ServiceConfig(
+                name: "Files",
+                summary: "Read and search the folders that you share, and, if you allow it, change files in them.",
+                iconName: "folder.fill",
+                color: .teal,
+                service: FilesService.shared,
+                binding: filesEnabled
             ),
             ServiceConfig(
                 name: "Home",
@@ -194,6 +207,14 @@ enum ServiceRegistry {
                 binding: phoneEnabled
             ),
             ServiceConfig(
+                name: "Photos",
+                summary: "Find photos and videos by album, date, type, or place, and view them as images.",
+                iconName: "photo.on.rectangle",
+                color: .pink,
+                service: PhotosService.shared,
+                binding: photosEnabled
+            ),
+            ServiceConfig(
                 name: "Reminders",
                 summary: "View, create, update, and delete reminders and reminder lists.",
                 iconName: "list.bullet",
@@ -252,8 +273,8 @@ final class ServerController: ObservableObject {
 
     /// Connections waiting for a person's decision, keyed by
     /// ``ClientCredentialStore/Request/approvalKey(connectionID:)``:
-    /// connections with the same credential share a window,
-    /// and each connection without one gets its own.
+    /// connections with the same credential or verified signature share a window,
+    /// and each other connection gets its own.
     private var approvals = ApprovalQueue<ClientCredentialStore.Request, ApprovalWaiter>()
     private let approvalWindowController = ConnectionApprovalWindowController()
 
@@ -263,6 +284,7 @@ final class ServerController: ObservableObject {
     @AppStorage("calendarEnabled") private var calendarEnabled = false
     @AppStorage("captureEnabled") private var captureEnabled = false
     @AppStorage("contactsEnabled") private var contactsEnabled = false
+    @AppStorage("filesEnabled") private var filesEnabled = false
     @AppStorage(FindMyPeopleService.enabledKey) private var findMyPeopleEnabled = false
     // Older builds do not enforce the dedicated credential restriction.
     @AppStorage(HomeService.enabledKey) private var homeEnabled = false
@@ -273,6 +295,7 @@ final class ServerController: ObservableObject {
     @AppStorage("musicEnabled") private var musicEnabled = false
     @AppStorage("notesEnabled") private var notesEnabled = false
     @AppStorage("phoneEnabled") private var phoneEnabled = false
+    @AppStorage("photosEnabled") private var photosEnabled = false
     @AppStorage("remindersEnabled") private var remindersEnabled = false
     @AppStorage("shortcutsEnabled") private var shortcutsEnabled = false
     @AppStorage("utilitiesEnabled") private var utilitiesEnabled = true  // Default enabled
@@ -282,8 +305,8 @@ final class ServerController: ObservableObject {
 
     // MARK: - Client Credentials
     private let credentials = ClientCredentialStore(storage: KeychainClientRecordStorage())
-    /// The open connections that each credential let in or was issued to,
-    /// so that revoking a credential closes them.
+    /// The open connections that each credential or trusted signature let in or was issued to,
+    /// so that removing a trusted client closes them.
     private var credentialSessions = CredentialSessions()
 
     // MARK: - AppStorage for Disabled Tools
@@ -297,6 +320,7 @@ final class ServerController: ObservableObject {
             captureEnabled: $captureEnabled,
             contactsEnabled: $contactsEnabled,
             findMyPeopleEnabled: $findMyPeopleEnabled,
+            filesEnabled: $filesEnabled,
             homeEnabled: $homeEnabled,
             locationEnabled: $locationEnabled,
             mapsEnabled: $mapsEnabled,
@@ -305,6 +329,7 @@ final class ServerController: ObservableObject {
             musicEnabled: $musicEnabled,
             notesEnabled: $notesEnabled,
             phoneEnabled: $phoneEnabled,
+            photosEnabled: $photosEnabled,
             remindersEnabled: $remindersEnabled,
             shortcutsEnabled: $shortcutsEnabled,
             utilitiesEnabled: $utilitiesEnabled,
@@ -357,15 +382,14 @@ final class ServerController: ObservableObject {
         showNewCredential(issued.credential, clientName: name)
     }
 
-    /// Revokes the credential of a trusted client and closes its connections.
+    /// Revokes the credential or the trusted signature of a client and closes its connections.
     func removeTrustedClient(_ record: ClientRecord) {
         objectWillChange.send()
-        do {
-            try credentials.revoke(id: record.id)
-        } catch {
+        let removal = credentials.remove(id: record.id, sessions: &credentialSessions)
+        if let error = removal.error {
             log.error("Failed to remove trusted client: \(String(describing: error), privacy: .public)")
         }
-        closeConnections(credentialSessions.revoke(credentialID: record.id))
+        closeConnections(removal.connections)
     }
 
     func removeLegacyTrustedClient(_ name: String) {
@@ -373,42 +397,25 @@ final class ServerController: ObservableObject {
         credentials.removeLegacyTrustedName(name)
     }
 
-    /// Revokes every credential and closes the connections that used one.
+    /// Revokes every credential and trusted signature, and closes the connections that used one.
     func resetTrustedClients() {
         objectWillChange.send()
-        do {
-            try credentials.revokeAll()
-        } catch {
+        let removal = credentials.removeAll(sessions: &credentialSessions)
+        if let error = removal.error {
             log.error("Failed to remove trusted clients: \(String(describing: error), privacy: .public)")
         }
-        closeConnections(credentialSessions.revokeAll())
+        closeConnections(removal.connections)
     }
 
-    /// Closes connections whose credential was revoked.
+    /// Closes connections whose credential or trusted signature was removed.
     private func closeConnections(_ connectionIDs: Set<UUID>) {
         guard !connectionIDs.isEmpty else { return }
-        log.notice("Closing \(connectionIDs.count) connection(s) whose credential was removed")
+        log.notice("Closing \(connectionIDs.count) connection(s) whose trusted client was removed")
         Task {
             for id in connectionIDs {
                 await networkManager.removeConnection(id)
             }
         }
-    }
-
-    /// Returns a credential for iMCP to write into a client's MCP settings.
-    ///
-    /// - Parameters:
-    ///   - name: The client's name, which the approval dialog shows.
-    ///   - existing: The credential that the settings already have, if any.
-    ///     It's kept if iMCP issued it.
-    func credentialForClientSettings(name: String, existing: String?) throws -> String {
-        try credentials.credentialForSettings(name: name, existing: existing)
-    }
-
-    /// Revokes a credential that iMCP issued for settings it then failed to write.
-    func discardCredential(_ credential: String) {
-        guard let record = credentials.record(for: credential) else { return }
-        try? credentials.revoke(id: record.id)
     }
 
     // MARK: - Disabled Tools Management
@@ -458,6 +465,12 @@ final class ServerController: ObservableObject {
             UserDefaults.standard.set(enabled, forKey: ContactPhotoEditor.enabledKey(for: name))
         }
         disabledTools = tools
+    }
+
+    /// Tells clients to list the tools again after a service's "Allow tools that make changes" setting
+    /// changed which of its tools it offers.
+    func toolListChanged() {
+        Task { await networkManager.updateServiceBindings(self.currentServiceBindings) }
     }
 
     func setService(_ config: ServiceConfig, enabled: Bool) {
@@ -526,16 +539,15 @@ final class ServerController: ObservableObject {
         if approved && alwaysTrust {
             objectWillChange.send()
             do {
-                newCredential = try credentials.alwaysTrust(request)
-                // Revoking the new credential closes the connections that it was issued for.
-                if let newCredential, let id = ClientCredential.identifier(for: newCredential) {
-                    for case let (connectionID as UUID, _) in entry.waiters {
-                        credentialSessions.add(connectionID, credentialID: id)
-                    }
+                let trust = try credentials.alwaysTrust(request)
+                newCredential = trust.credential
+                // Removing the trusted client closes the connections that it was trusted for.
+                for case let (connectionID as UUID, _) in entry.waiters {
+                    credentialSessions.add(connectionID, credentialID: trust.record.id)
                 }
             } catch {
                 log.error("Failed to trust client: \(String(describing: error), privacy: .public)")
-                showTrustError(error, clientName: request.claimedName)
+                showTrustError(error, clientName: request.displayName)
             }
 
             // Ask for notification permission to alert on future trusted connections.
@@ -553,10 +565,10 @@ final class ServerController: ObservableObject {
         }
 
         log.notice(
-            "\(approved ? "Approving" : "Denying") \(entry.waiters.count) connection(s) for client: \(request.claimedName)"
+            "\(approved ? "Approving" : "Denying") \(entry.waiters.count) connection(s) for client: \(request.displayName)"
         )
         for (_, waiter) in entry.waiters {
-            approved ? waiter.approve() : waiter.deny()
+            approved ? waiter.approve(request.admission) : waiter.deny()
         }
         resolution.promoted.forEach(presentApproval)
 
@@ -571,7 +583,7 @@ final class ServerController: ObservableObject {
     private func expireApprovals() {
         let resolution = approvals.expire(now: .now)
         for entry in resolution.removed {
-            log.notice("Approval request for client \(entry.request.claimedName) expired")
+            log.notice("Approval request for client \(entry.request.displayName) expired")
             approvalWindowController.closeWindow(for: entry.key)
             for (_, waiter) in entry.waiters {
                 waiter.deny()
@@ -584,6 +596,7 @@ final class ServerController: ObservableObject {
     private func connectionClosed(_ connectionID: UUID) {
         credentialSessions.remove(connectionID)
         cancelApproval(for: connectionID)
+        PhotosService.removeReferenceFiles(for: connectionID)
     }
 
     /// Stops waiting for a decision on a connection that closed.
@@ -604,6 +617,9 @@ final class ServerController: ObservableObject {
     }
 
     init() {
+        // No client can still read the image files that an earlier launch wrote.
+        PhotosService.removeAllReferenceFiles()
+
         Task { [self] in
             // Initialize bindings from AppStorage before the server starts.
             // The menu sends the enabled state only when its content first appears,
@@ -619,9 +635,9 @@ final class ServerController: ObservableObject {
                 await self?.connectionClosed(connectionID)
             }
             await networkManager.setConnectionApprovalHandler {
-                [weak self] connectionID, clientInfo, credential in
+                [weak self] connectionID, clientInfo, credential, verification in
                 guard let self = self else {
-                    return false
+                    return nil
                 }
 
                 log.debug("ServerManager: Approval handler called for client \(clientInfo.name)")
@@ -629,7 +645,7 @@ final class ServerController: ObservableObject {
                 // Bridge approval UI actions back into the async handler.
                 return await withCheckedContinuation { continuation in
                     let resumeGate = ResumeGate()
-                    let resumeOnce: (Bool) async -> Void = { value in
+                    let resumeOnce: (ClientAdmission?) async -> Void = { value in
                         guard await resumeGate.shouldResume() else { return }
                         continuation.resume(returning: value)
                     }
@@ -639,11 +655,12 @@ final class ServerController: ObservableObject {
                             connectionID: connectionID,
                             clientName: clientInfo.name,
                             credential: credential,
-                            approve: {
-                                Task { await resumeOnce(true) }
+                            verification: verification,
+                            approve: { admission in
+                                Task { await resumeOnce(admission) }
                             },
                             deny: {
-                                Task { await resumeOnce(false) }
+                                Task { await resumeOnce(nil) }
                             }
                         )
                     }
@@ -709,7 +726,7 @@ final class ServerController: ObservableObject {
     private func sendClientConnectionNotification(clientName: String) {
         let content = UNMutableNotificationContent()
         content.title = "Client Connected"
-        content.body = "Client '\(clientName)' has connected to iMCP"
+        content.body = "“\(clientName)” connected to iMCP."
         content.threadIdentifier = "client-connection-\(clientName)"
 
         let request = UNNotificationRequest(
@@ -731,21 +748,24 @@ final class ServerController: ObservableObject {
         connectionID: UUID,
         clientName: String,
         credential: String?,
-        approve: @escaping () -> Void,
+        verification: ClientVerification,
+        approve: @escaping (ClientAdmission) -> Void,
         deny: @escaping () -> Void
     ) {
         log.notice("Connection approval requested for client: \(clientName)")
 
-        // Only a trusted credential skips the dialog; the reported name never does.
+        // Only a trusted credential or signature skips the dialog; the reported name never does.
         let request: ClientCredentialStore.Request
-        switch credentials.evaluate(credential: credential, claimedName: clientName) {
+        switch credentials.evaluate(credential: credential, verification: verification, claimedName: clientName) {
         case .approve(let record):
-            log.notice("Client \(clientName) presented a trusted credential, auto-approving")
+            log.notice(
+                "Client \(record.displayName) presented a trusted \(record.signature == nil ? "credential" : "signature"), auto-approving"
+            )
             credentialSessions.add(connectionID, credentialID: record.id)
-            approve()
+            approve(record.admission)
 
             // Notify the user on auto-approved connections.
-            sendClientConnectionNotification(clientName: record.name)
+            sendClientConnectionNotification(clientName: record.displayName)
 
             return
         case .ask(let pendingRequest):
@@ -760,7 +780,7 @@ final class ServerController: ObservableObject {
             log.notice("Client \(clientName) presented a credential that iMCP didn't issue or revoked")
         }
 
-        // Coalesce concurrent approvals for the same credential,
+        // Coalesce concurrent approvals for the same credential or signature,
         // and bound the dialogs that clients can open.
         let admission = approvals.enqueue(
             key: request.approvalKey(connectionID: connectionID),
@@ -828,7 +848,7 @@ final class ServerController: ObservableObject {
         alert.messageText = "iMCP Couldn't Trust \(clientName)"
         alert.informativeText = """
             The connection is allowed this time, \
-            but iMCP couldn't save a credential for the client: \(error)
+            but iMCP couldn't save its trust in the client's signature or credential: \(error)
             """
         alert.alertStyle = .warning
         Task { @MainActor in
@@ -839,7 +859,7 @@ final class ServerController: ObservableObject {
 
 /// The callbacks that resume a connection waiting for approval.
 private struct ApprovalWaiter {
-    let approve: () -> Void
+    let approve: (ClientAdmission) -> Void
     let deny: () -> Void
 }
 
@@ -877,7 +897,7 @@ actor MCPConnectionManager {
             version: Bundle.main.shortVersionString ?? "unknown",
             instructions: """
                 Use iMCP for apps and data on the user's Mac: \
-                Calendar, Contacts, Location, Mail, Maps, Messages, Music, Notes, Phone, Reminders, Shortcuts, Voice Memos, Voicemail, Weather, \
+                Calendar, Contacts, Location, Mail, Maps, Messages, Music, Notes, Phone, Photos, Reminders, Shortcuts, Voice Memos, Voicemail, Weather, \
                 and the camera, microphone, and screen. \
                 Only the services that the user turns on in iMCP have tools.
                 """,
@@ -887,31 +907,35 @@ actor MCPConnectionManager {
         )
     }
 
-    func start(approvalHandler: @escaping (MCP.Client.Info) async -> Bool) async throws {
+    /// Starts the server and asks `approvalHandler` to approve the client's `initialize` request.
+    /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
+    func start(approvalHandler: @escaping (MCP.Client.Info) async -> ClientAdmission?) async throws {
         do {
             log.notice("Starting MCP server for connection: \(self.connectionID)")
             // Register handlers only after the user approves the connection.
+            // The handlers get the client from the approval, not from anything said before it.
             try await server.start(
                 transport: transport,
                 gate: approvalGate,
-                approve: { [weak self] clientInfo in
-                    guard let self = self else { return false }
+                admit: { [weak self] clientInfo -> ToolCallClient? in
+                    guard let self = self else { return nil }
 
                     log.info("Received initialize request from client: \(clientInfo.name)")
 
                     // Request user approval for the connection.
-                    let approved = await approvalHandler(clientInfo)
+                    let admission = await approvalHandler(clientInfo)
                     log.info(
-                        "Approval result for connection \(self.connectionID): \(approved ? "Approved" : "Denied")"
+                        "Approval result for connection \(self.connectionID): \(admission != nil ? "Approved" : "Denied")"
                     )
 
-                    if !approved {
+                    guard let admission else {
                         await self.parentManager.removeConnection(self.connectionID)
+                        return nil
                     }
-                    return approved
+                    return admission.toolCallClient(reportedName: clientInfo.reportedName)
                 },
-                registerHandlers: { [weak self] in
-                    await self?.registerHandlers()
+                registerHandlers: { [weak self] client in
+                    await self?.registerHandlers(client: client)
                 }
             )
 
@@ -930,11 +954,12 @@ actor MCPConnectionManager {
         }
     }
 
-    private func registerHandlers() async {
+    private func registerHandlers(client: ToolCallClient) async {
         await parentManager.registerHandlers(
             for: server,
             connectionID: connectionID,
             presentedCredentialID: presentedCredentialID,
+            client: client,
             gate: approvalGate
         )
     }
@@ -1062,8 +1087,11 @@ actor ServerNetworkManager {
     static let approvalTimeout: Duration = ApprovalPolicy.default.expiry + .seconds(5)
 
     /// Decides whether to approve a connection,
-    /// given the client's reported info and the credential it presented, if any.
-    typealias ConnectionApprovalHandler = @Sendable (UUID, MCP.Client.Info, String?) async -> Bool
+    /// given the client's reported info, the credential it presented, if any,
+    /// and what iMCP verified about its code signature.
+    /// The handler returns how iMCP admitted the connection, or `nil` to deny it.
+    typealias ConnectionApprovalHandler =
+        @Sendable (UUID, MCP.Client.Info, String?, ClientVerification) async -> ClientAdmission?
     private var connectionApprovalHandler: ConnectionApprovalHandler?
 
     /// Called when a connection closes,
@@ -1241,8 +1269,9 @@ actor ServerNetworkManager {
 
         // Check the client's code signature before reading anything from it.
         let hello: LocalSocketHello
+        let verification: ClientVerification
         do {
-            hello = try await Self.admit(descriptor)
+            (hello, verification) = try await Self.admit(descriptor)
         } catch {
             log.error(
                 "Rejected connection \(connectionID): \(String(describing: error), privacy: .public)"
@@ -1254,6 +1283,7 @@ actor ServerNetworkManager {
         log.debug(
             "Connection \(connectionID) sent hello version \(hello.version), credential: \(hello.credential != nil)"
         )
+        Self.logVerification(verification, evidence: hello.evidence, connectionID: connectionID)
 
         // The server can stop while the hello is read.
         guard isRunningState else {
@@ -1288,7 +1318,7 @@ actor ServerNetworkManager {
 
                 try await connectionManager.start { clientInfo in
                     await self.awaitApproval(for: connectionID) {
-                        await approvalHandler(connectionID, clientInfo, hello.credential)
+                        await approvalHandler(connectionID, clientInfo, hello.credential, verification)
                     }
                 }
 
@@ -1306,30 +1336,38 @@ actor ServerNetworkManager {
     }
 
     /// Runs the approval handler for a connection under the approval timeout.
-    private func awaitApproval(for connectionID: UUID, _ handler: () async -> Bool) async -> Bool {
-        guard !removedConnections.contains(connectionID) else { return false }
+    /// Returns how iMCP admitted the connection, or `nil` if it's denied.
+    private func awaitApproval(
+        for connectionID: UUID,
+        _ handler: () async -> ClientAdmission?
+    ) async -> ClientAdmission? {
+        guard !removedConnections.contains(connectionID) else { return nil }
         guard isEnabledState else {
             log.notice("Denied connection \(connectionID): iMCP is disabled")
-            return false
+            return nil
         }
 
         // From here the wait is on a person, not the client.
         scheduleSetupTimeout(for: connectionID, after: Self.approvalTimeout)
         awaitingApproval.insert(connectionID)
-        let approved = await handler()
+        let admission = await handler()
         awaitingApproval.remove(connectionID)
 
-        guard approved, !removedConnections.contains(connectionID) else { return false }
+        guard let admission, !removedConnections.contains(connectionID) else { return nil }
         cancelSetupTimeout(for: connectionID)
         unapprovedConnections.remove(connectionID)
         log.notice("Connection \(connectionID) approved")
-        return true
+        return admission
     }
 
-    /// Checks that `imcp-server` is on the other end of `descriptor`, then reads its hello.
+    /// Checks that `imcp-server` is on the other end of `descriptor`, reads its hello,
+    /// and checks the evidence in the hello about the client that started `imcp-server`.
     ///
-    /// Both steps block, so they run off the actor.
-    private nonisolated static func admit(_ descriptor: Int32) async throws -> LocalSocketHello {
+    /// The checks block, so they run off the actor.
+    /// The evidence is checked on every connection, not only at approval.
+    private nonisolated static func admit(
+        _ descriptor: Int32
+    ) async throws -> (hello: LocalSocketHello, verification: ClientVerification) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(
@@ -1345,10 +1383,41 @@ actor ServerNetworkManager {
                             maximumLength: LocalSocketHello.maximumLength,
                             timeout: .seconds(5)
                         )
-                        return try LocalSocketHello.decode(line)
+                        let hello = try LocalSocketHello.decode(line)
+                        // `imcp-server` passed the signature check, so the app trusts its report.
+                        // The app checks the process tree itself,
+                        // and the tokens through the signature service outside App Sandbox.
+                        let verification = ClientVerification.verify(
+                            hello.evidence,
+                            serverProcessID: LocalSocket.processID(of: token),
+                            using: SignatureServiceVerifier()
+                        )
+                        return (hello, verification)
                     }
                 )
             }
+        }
+    }
+
+    /// Logs the signing facts of a connection's client, without paths, arguments, or environment.
+    private nonisolated static func logVerification(
+        _ verification: ClientVerification,
+        evidence: ClientEvidence?,
+        connectionID: UUID
+    ) {
+        let client = evidence.map { "\($0.client.identifier ?? "unsigned") (team \($0.client.team ?? "none"))" }
+        let launcher = evidence?.launcher.map { " through \($0.identifier ?? "unsigned")" } ?? ""
+        switch verification {
+        case .verified:
+            log.info(
+                "Connection \(connectionID) is from \(client ?? "", privacy: .public)\(launcher, privacy: .public), verified"
+            )
+        case .failed(let failure):
+            log.notice(
+                "Connection \(connectionID) is from \(client ?? "", privacy: .public)\(launcher, privacy: .public), which fails the signature check: \(failure.logDescription, privacy: .public)"
+            )
+        case .unidentified:
+            log.info("Connection \(connectionID) didn't identify its client")
         }
     }
 
@@ -1379,6 +1448,7 @@ actor ServerNetworkManager {
         for server: MCP.Server,
         connectionID: UUID,
         presentedCredentialID: String?,
+        client: ToolCallClient,
         gate: ConnectionApprovalGate
     ) async {
         let authorize = messageSendAuthorization
@@ -1415,20 +1485,13 @@ actor ServerNetworkManager {
                     if let isServiceEnabled = await self.serviceBindings[serviceId]?.wrappedValue,
                         isServiceEnabled
                     {
-                        for tool in service.tools {
+                        for tool in service.listedTools() {
                             if await self.disabledTools.contains(tool.name) {
                                 log.debug("Skipping disabled tool: \(tool.name)")
                                 continue
                             }
                             log.debug("Adding tool: \(tool.name)")
-                            tools.append(
-                                .init(
-                                    name: tool.name,
-                                    description: tool.description,
-                                    inputSchema: try Value(tool.inputSchema),
-                                    annotations: tool.annotations
-                                )
-                            )
+                            tools.append(try tool.listing())
                         }
                     }
                 }
@@ -1486,14 +1549,19 @@ actor ServerNetworkManager {
                     isServiceEnabled
                 {
                     do {
-                        let arguments = params.arguments ?? [:]
-                        let result: Value?
-                        if params.name == MessageSend.toolName, service is MessageService {
-                            result = try await messageSend(arguments)
-                        } else {
-                            result = try await service.call(tool: params.name, with: arguments)
-                        }
-                        guard let value = result else {
+                        guard
+                            let value = try await ToolCallContext.withCall(
+                                connectionID: connectionID,
+                                client: client,
+                                operation: {
+                                    let arguments = params.arguments ?? [:]
+                                    if params.name == MessageSend.toolName, service is MessageService {
+                                        return try await messageSend(arguments)
+                                    }
+                                    return try await service.call(tool: params.name, with: arguments)
+                                }
+                            )
+                        else {
                             continue
                         }
 

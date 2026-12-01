@@ -127,9 +127,11 @@ enum NotesCreation {
         do {
             result = try await NSAppleScript.execute(
                 script,
-                handler: "createInNotes",
-                arguments: [toolName, account, path.joined(separator: "\n"), name, body],
-                beforeExecution: {
+                calling: .init(
+                    "createInNotes",
+                    [toolName, account, path.joined(separator: "\n"), name, body].map { .string($0) }
+                ),
+                beforeSending: {
                     try requireEnabled(toolName)
                 }
             )
@@ -153,10 +155,19 @@ enum NotesCreation {
         }
     }
 
+    static func hasLegacyWriteGrant(defaults: UserDefaults = .standard) -> Bool {
+        toolNames.contains { defaults.bool(forKey: enabledKey(for: $0)) }
+    }
+
     private static func requireEnabled(_ toolName: String) throws {
         let settings = UserDefaults.standard
         guard settings.bool(forKey: enabledKey(for: toolName)),
             settings.bool(forKey: "notesEnabled"),
+            ServiceWrites.isEnabled(
+                serviceID: "NotesService",
+                defaultValue: hasLegacyWriteGrant(defaults: settings),
+                defaults: settings
+            ),
             (settings.object(forKey: "isEnabled") as? Bool ?? true)
         else { throw CreationError.disabled }
     }

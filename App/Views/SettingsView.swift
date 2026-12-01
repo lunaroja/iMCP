@@ -60,7 +60,11 @@ struct SettingsView: View {
             // The detail column is always loaded, unlike a sidebar that the window restores collapsed.
             .background(NonCollapsibleSidebar())
         }
-        .frame(width: 715, height: 560)
+        // A Settings window takes its size limits from its content,
+        // so this fixes the width and lets people make the window taller, as in System Settings.
+        // Each pane's form scrolls.
+        .frame(width: 715)
+        .frame(minHeight: 560, idealHeight: 560, maxHeight: .infinity)
     }
 
     /// The stored pane, or General if the stored pane is for a service that this build doesn't include.
@@ -206,7 +210,7 @@ struct ClientsSettingsView: View {
             Section("Connect a Client") {
                 LabeledContent {
                     Button("Set Up…") {
-                        ClaudeDesktop.showConfigurationPanel(serverController: serverController)
+                        ClaudeDesktop.showConfigurationPanel()
                     }
                 } label: {
                     Text("Claude Desktop")
@@ -247,7 +251,7 @@ struct ClientsSettingsView: View {
                 if trustedClients.isEmpty {
                     VStack(spacing: 4) {
                         Text("No Trusted Clients")
-                        Text("To trust a client, select \"Always trust this client\" when you approve its connection.")
+                        Text("To trust a client, select “Always allow” when you approve its connection.")
                             .font(.caption)
                     }
                     .foregroundStyle(.secondary)
@@ -262,13 +266,20 @@ struct ClientsSettingsView: View {
                                     serverController.removeTrustedClient(client)
                                 }
                             } label: {
-                                Text(client.name)
-                                Text("Trusted since \(client.issuedAt.formatted(date: .abbreviated, time: .shortened))")
+                                let since = client.issuedAt.formatted(date: .abbreviated, time: .omitted)
+                                Text(client.displayName)
+                                if let signature = client.signature {
+                                    Text(signature.publisher ?? "Team \(signature.team)")
+                                        .help("Team \(signature.team)")
+                                    Text("Trusted by signature since \(since)")
+                                } else {
+                                    Text("Trusted by credential since \(since)")
+                                }
                             }
                             if client.isHomeOnly == true {
                                 Text("Apple Home tools only")
                                     .foregroundStyle(.secondary)
-                            } else if serverController.supportsUnattendedMessageSends {
+                            } else if client.signature == nil, serverController.supportsUnattendedMessageSends {
                                 Toggle(
                                     "Allow iMessage sends without confirmation",
                                     isOn: Binding(
@@ -291,9 +302,13 @@ struct ClientsSettingsView: View {
                 Text("Trusted Clients")
             } footer: {
                 VStack(alignment: .trailing) {
-                    Text(
-                        "Trusted clients connect without an approval dialog, and iMCP shows a notification whenever one connects. Each trusted client presents a credential that iMCP created for it, in the \(ClientCredential.environmentVariable) environment variable of its MCP settings. Removing a client revokes its credential."
-                    )
+                    // Two paragraphs, each its own text, so that VoiceOver reads both.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Trusted clients connect without asking for approval.")
+                        Text(
+                            "iMCP trusts an app’s signature or a credential in the client’s MCP settings. Removing an entry ends the connections it approved. A client with another trusted entry can reconnect without asking."
+                        )
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     if !trustedClients.isEmpty && serverController.supportsUnattendedMessageSends {
@@ -324,7 +339,7 @@ struct ClientsSettingsView: View {
                     Text("Approve Again")
                 } footer: {
                     Text(
-                        "Earlier versions of iMCP trusted these clients by the name they reported, which any app can claim. They need your approval the next time they connect. Select \"Always trust this client\" to give one a credential."
+                        "Earlier versions of iMCP trusted these clients by the name they reported, which any app can claim. They need your approval the next time they connect. Select “Always allow” to trust one by its code signature or, if iMCP can’t verify it, by a credential."
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

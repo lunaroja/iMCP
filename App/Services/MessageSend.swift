@@ -88,9 +88,8 @@ enum MessageSend {
         do {
             result = try await NSAppleScript.execute(
                 script,
-                handler: "sendConfirmedMessage",
-                arguments: [chatID, text],
-                beforeExecution: {
+                calling: .init("sendConfirmedMessage", [.string(chatID), .string(text)]),
+                beforeSending: {
                     guard enabled else { throw SendError.disabled }
                     if unattended {
                         // This runs on the script queue. Consult the live grant after
@@ -114,6 +113,7 @@ enum MessageSend {
     private static var enabled: Bool {
         let settings = UserDefaults.standard
         return settings.bool(forKey: enabledKey) && settings.bool(forKey: "messagesEnabled")
+            && ServiceWrites.isEnabled(serviceID: "MessageService", defaultValue: true, defaults: settings)
             && (settings.object(forKey: "isEnabled") as? Bool ?? true)
     }
 
