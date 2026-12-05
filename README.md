@@ -846,6 +846,12 @@ For this project, we created what became
 for Model Context Protocol servers and clients.
 The app uses this package to handle proxied requests from MCP clients.
 
+### Read and edit contact fields
+
+Use `contacts_read_fields` and `contacts_update` with `fieldEdits` to edit
+one card or labeled entry at a time. The [Contacts field guide](Docs/ContactsFields.md)
+describes Spouse entries, targeted edits, and account restrictions.
+
 ### Replace a contact photo
 
 In **Settings → Contacts**, grant iMCP access through the macOS Contacts prompt.

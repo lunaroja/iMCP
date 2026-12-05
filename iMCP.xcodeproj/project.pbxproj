@@ -59,6 +59,8 @@
 		D2E1A00000000000000000D4 /* ../../App/Extensions/AppKit+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000D3 /* ../../App/Extensions/AppKit+Extensions.swift */; };
 		D2E1A00000000000000000E4 /* ../../App/Extensions/EventKit+Extensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E1A00000000000000000E3 /* ../../App/Extensions/EventKit+Extensions.swift */; };
 		A50000000000000000000020 /* MailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000010 /* MailTests.swift */; };
+		C31200000000000000000020 /* ContactFieldsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31200000000000000000010 /* ContactFieldsTests.swift */; };
+		C31200000000000000000021 /* ../../App/Services/ContactFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = C31200000000000000000011 /* ../../App/Services/ContactFields.swift */; };
 		C30900000000000000000020 /* ContactPhotoEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30900000000000000000010 /* ContactPhotoEditorTests.swift */; };
 		C30900000000000000000021 /* ../../App/Services/ContactPhotoEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C30900000000000000000011 /* ../../App/Services/ContactPhotoEditor.swift */; };
 		A50000000000000000000021 /* ../../App/Services/Mail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A50000000000000000000011 /* ../../App/Services/Mail.swift */; };
@@ -213,6 +215,8 @@
 		D2E1A00000000000000000D3 /* ../../App/Extensions/AppKit+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Extensions/AppKit+Extensions.swift"; sourceTree = "<group>"; };
 		D2E1A00000000000000000E3 /* ../../App/Extensions/EventKit+Extensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../App/Extensions/EventKit+Extensions.swift"; sourceTree = "<group>"; };
 		A50000000000000000000010 /* MailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailTests.swift; sourceTree = "<group>"; };
+		C31200000000000000000010 /* ContactFieldsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactFieldsTests.swift; sourceTree = "<group>"; };
+		C31200000000000000000011 /* ../../App/Services/ContactFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ContactFields.swift; sourceTree = "<group>"; };
 		C30900000000000000000010 /* ContactPhotoEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactPhotoEditorTests.swift; sourceTree = "<group>"; };
 		C30900000000000000000011 /* ../../App/Services/ContactPhotoEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/ContactPhotoEditor.swift; sourceTree = "<group>"; };
 		A50000000000000000000011 /* ../../App/Services/Mail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ../../App/Services/Mail.swift; sourceTree = "<group>"; };
@@ -440,6 +444,8 @@
 				A11F00000000000000000002 /* ../../App/Services/Messages.swift */,
 				A11F00000000000000000003 /* ../../App/Services/MessageSend.swift */,
 				A50000000000000000000010 /* MailTests.swift */,
+				C31200000000000000000010 /* ContactFieldsTests.swift */,
+				C31200000000000000000011 /* ../../App/Services/ContactFields.swift */,
 				C30900000000000000000010 /* ContactPhotoEditorTests.swift */,
 				C30900000000000000000011 /* ../../App/Services/ContactPhotoEditor.swift */,
 				A50000000000000000000011 /* ../../App/Services/Mail.swift */,
@@ -837,6 +843,8 @@
 				A11F00000000000000000012 /* ../../App/Services/Messages.swift in Sources */,
 				A11F00000000000000000013 /* ../../App/Services/MessageSend.swift in Sources */,
 				A50000000000000000000020 /* MailTests.swift in Sources */,
+				C31200000000000000000020 /* ContactFieldsTests.swift in Sources */,
+				C31200000000000000000021 /* ../../App/Services/ContactFields.swift in Sources */,
 				C30900000000000000000020 /* ContactPhotoEditorTests.swift in Sources */,
 				C30900000000000000000021 /* ../../App/Services/ContactPhotoEditor.swift in Sources */,
 				A50000000000000000000021 /* ../../App/Services/Mail.swift in Sources */,

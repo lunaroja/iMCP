@@ -285,19 +285,52 @@ final class ContactsService: Service {
         }
 
         Tool(
+            name: "contacts_read_fields",
+            description:
+                "Read only the requested fields on one exact Contacts card. Use entry IDs from labeled fields to edit or remove individual values.",
+            inputSchema: .object(
+                properties: [
+                    "identifier": .string(description: "Exact card identifier from Contacts search or creation"),
+                    "fields": .array(
+                        items: .string(enum: ContactField.fields.keys.map { .string($0) }),
+                        minItems: 1,
+                        uniqueItems: true
+                    ),
+                ],
+                required: ["identifier", "fields"],
+                additionalProperties: false
+            ),
+            annotations: .init(title: "Read Contact Fields", readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            let identifier = try Self.identifier(arguments)
+            guard arguments.count == 2, let values = arguments["fields"]?.arrayValue else {
+                throw ContactField.Failure.missingFields
+            }
+            let names = values.compactMap(\.stringValue)
+            guard names.count == values.count else { throw ContactField.Failure.unsupportedField }
+            let fields = try ContactField.selected(names)
+            return try await self.runContactStore {
+                let contact = try self.exactContact(identifier: identifier, fields: fields)
+                return self.readback(contact, fields: fields)
+            }
+        }
+
+        Tool(
             name: "contacts_update",
             description:
-                "Update an existing contact's information. Only provide values for properties that need to be changed; omit any properties that should remain unchanged. Reading or changing contact notes is not supported.",
+                "Update an existing contact. Use fieldEdits for targeted changes, including Spouse (contactRelations). Read labeled entry IDs via contacts_read_fields. Existing top-level properties still use their original update format.",
             inputSchema: .object(
                 properties: ([
                     "identifier": .string(
                         description: "Unique identifier of the contact to update"
-                    )
+                    ),
+                    "fieldEdits": ContactField.patchSchema,
                 ] as OrderedDictionary).merging(
                     contactProperties,
                     uniquingKeysWith: { new, _ in new }
                 ),
-                required: ["identifier"]
+                required: ["identifier"],
+                additionalProperties: false
             ),
             annotations: .init(
                 title: "Update Contact",
@@ -306,12 +339,27 @@ final class ContactsService: Service {
                 openWorldHint: false
             )
         ) { arguments in
-            guard case let .string(identifier) = arguments["identifier"], !identifier.isEmpty else {
-                throw NSError(
-                    domain: "ContactsService",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Valid contact identifier required"]
-                )
+            let identifier = try Self.identifier(arguments)
+            if let edit = arguments["fieldEdits"] {
+                guard arguments.count == 2, let patch = edit.objectValue else {
+                    throw ContactEditError.patchOnly
+                }
+                let fields = try ContactField.selected(Array(patch.keys))
+                return try await self.runContactStore {
+                    let contact = try self.exactContact(identifier: identifier, fields: fields)
+                    let before = self.readback(contact, fields: fields)
+                    try ContactField.applyPatch(patch, fields: fields, to: contact)
+                    if self.readback(contact, fields: fields) != before {
+                        let request = CNSaveRequest()
+                        request.update(contact)
+                        do { try self.contactStore.execute(request) } catch { throw ContactEditError.store(error) }
+                    }
+                    let saved = try self.exactContact(identifier: identifier, fields: fields)
+                    return UpdateResult.fields(self.readback(saved, fields: fields))
+                }
+            }
+            guard Set(arguments.keys).isSubset(of: Set(contactProperties.keys).union(["identifier"])) else {
+                throw ContactField.Failure.unsupportedField
             }
 
             // Serialize the fetch, edit, and save together
@@ -346,7 +394,7 @@ final class ContactsService: Service {
                 saveRequest.update(updatedContact)
 
                 try self.contactStore.execute(saveRequest)
-                return Person(updatedContact)
+                return UpdateResult.legacy(Person(updatedContact))
             }
         }
 
@@ -384,6 +432,83 @@ final class ContactsService: Service {
             }
         }
     }
+
+    private static func identifier(_ arguments: [String: Value]) throws -> String {
+        guard let identifier = arguments["identifier"]?.stringValue,
+            !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { throw ContactEditError.missingIdentifier }
+        return identifier
+    }
+
+    private func exactContact(identifier: String, fields: [String: ContactField]) throws -> CNMutableContact {
+        let keys = ([CNContactIdentifierKey] + fields.values.map(\.key)) as [CNKeyDescriptor]
+        let request = CNContactFetchRequest(keysToFetch: keys)
+        request.predicate = CNContact.predicateForContacts(withIdentifiers: [identifier])
+        request.unifyResults = false
+        request.mutableObjects = true
+        var matches: [CNContact] = []
+        do {
+            try contactStore.enumerateContacts(with: request) { card, stop in
+                matches.append(card)
+                stop.pointee = ObjCBool(matches.count > 1)
+            }
+        } catch {
+            throw ContactEditError.store(error)
+        }
+        guard matches.count == 1, let card = matches.first as? CNMutableContact, card.identifier == identifier else {
+            throw ContactEditError.noExactCard
+        }
+        return card
+    }
+
+    private func readback(_ card: CNMutableContact, fields: [String: ContactField]) -> [String: Value] {
+        fields.mapValues { $0.read(card) }
+    }
+
+    private enum UpdateResult: Encodable {
+        case legacy(Person?)
+        case fields([String: Value])
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .legacy(let person): try container.encode(person)
+            case .fields(let fields): try container.encode(fields)
+            }
+        }
+    }
+
+    private enum ContactEditError: LocalizedError {
+        case missingIdentifier, noExactCard, patchOnly, unauthorized, readOnly, accountRejected, unavailable
+
+        static func store(_ error: Error) -> ContactEditError {
+            guard let contacts = error as? CNError else { return .unavailable }
+            switch contacts.code {
+            case .authorizationDenied, .unauthorizedKeys, .featureDisabledByUser: return .unauthorized
+            case .recordNotWritable, .parentContainerNotWritable, .noAccessableWritableContainers: return .readOnly
+            case .recordDoesNotExist, .recordIdentifierInvalid: return .noExactCard
+            case .validationMultipleErrors, .validationTypeMismatch, .validationConfigurationError, .policyViolation:
+                return .accountRejected
+            default: return .unavailable
+            }
+        }
+
+        var errorDescription: String? {
+            switch self {
+            case .missingIdentifier: "Provide the exact Contacts card identifier."
+            case .noExactCard:
+                "The identifier did not match exactly one source card. Confirm the card and its account before editing."
+            case .patchOnly: "Send fieldEdits with the identifier and omit the legacy top-level fields."
+            case .unauthorized: "Contacts access or access to a requested field is denied for iMCP."
+            case .readOnly: "The card or its account is read-only. Select a writable card."
+            case .accountRejected:
+                "The Contacts account rejected a requested value or field. Check the field format and account capabilities."
+            case .unavailable:
+                "Contacts could not complete the operation. Read the selected fields before retrying a write."
+            }
+        }
+    }
+
 }
 
 /// Includes people marked as companies in Contacts.
