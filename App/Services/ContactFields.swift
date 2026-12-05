@@ -1,4 +1,5 @@
 import Contacts
+import CryptoKit
 import Foundation
 import JSONSchema
 import OrderedCollections
@@ -204,7 +205,13 @@ struct ContactField {
                     properties: [
                         "op": .string(description: "add, set, or remove"),
                         "id": .string(description: "Existing entry ID, required for set and remove"),
-                        "label": .anyOf([.string(description: "Standard or custom label, such as spouse"), .null]),
+                        "label": .anyOf([.string(description: "Friendly label, such as spouse"), .null]),
+                        "rawLabel": .anyOf([
+                            .string(description: "Exact label from readback, or literal custom label"), .null,
+                        ]),
+                        "expectedRevision": .string(
+                            description: "Current entry revision from readback, required for set and remove"
+                        ),
                         "value": valueSchema,
                     ],
                     required: ["op"],
@@ -217,6 +224,8 @@ struct ContactField {
                         .object([
                             "id": .string(entry.identifier),
                             "label": entry.label.map { .string(labelNames[$0] ?? $0) } ?? .null,
+                            "rawLabel": entry.label.map(Value.string) ?? .null,
+                            "revision": .string(revision(of: entry, value: encode(entry.value))),
                             "value": encode(entry.value),
                         ])
                     }
@@ -241,32 +250,37 @@ struct ContactField {
         encode: (T) -> Value
     ) throws {
         guard let args = operation.objectValue, let verb = args["op"]?.stringValue,
-            Set(args.keys).isSubset(of: ["op", "id", "label", "value"])
+            Set(args.keys).isSubset(of: ["op", "id", "label", "rawLabel", "expectedRevision", "value"]),
+            args["label"] == nil || args["rawLabel"] == nil
         else { throw Failure.invalidOperation }
 
         if verb == "add" {
-            guard args["id"] == nil, let value = args["value"] else { throw Failure.invalidOperation }
-            let label = try parseLabel(args["label"])
+            guard args["id"] == nil, args["expectedRevision"] == nil, let value = args["value"]
+            else { throw Failure.invalidOperation }
+            let label = try parseLabel(args)
             let decoded = try decode(value)
             let matches = entries.filter { matchesEntry($0, label, encode(decoded), encode: encode) }
             guard matches.count <= 1 else { throw Failure.conflict }
             if matches.isEmpty { entries.append(CNLabeledValue(label: label, value: decoded)) }
             return
         }
-        guard verb == "set" || verb == "remove", let id = args["id"]?.stringValue, !id.isEmpty
+        guard verb == "set" || verb == "remove", let id = args["id"]?.stringValue, !id.isEmpty,
+            let expected = args["expectedRevision"]?.stringValue, !expected.isEmpty
         else { throw Failure.invalidOperation }
         let matches = entries.indices.filter { entries[$0].identifier == id }
         guard matches.count <= 1 else { throw Failure.conflict }
         guard let index = matches.first else { throw Failure.missingEntry }
+        let entry = entries[index]
+        guard revision(of: entry, value: encode(entry.value)) == expected else { throw Failure.staleEntry }
+        let changesLabel = args["label"] != nil || args["rawLabel"] != nil
 
         if verb == "remove" {
-            guard args["label"] == nil, args["value"] == nil else { throw Failure.invalidOperation }
+            guard !changesLabel, args["value"] == nil else { throw Failure.invalidOperation }
             entries.remove(at: index)
             return
         }
-        guard args["label"] != nil || args["value"] != nil else { throw Failure.invalidOperation }
-        let entry = entries[index]
-        let label = try args["label"] == nil ? entry.label : parseLabel(args["label"])
+        guard changesLabel || args["value"] != nil else { throw Failure.invalidOperation }
+        let label = try changesLabel ? parseLabel(args) : entry.label
         let decoded = try args["value"].map(decode) ?? entry.value
         let desired = encode(decoded)
         if matchesEntry(entry, label, desired, encode: encode) { return }
@@ -303,10 +317,19 @@ struct ContactField {
     ]
     private static let labelNames = Dictionary(uniqueKeysWithValues: labels.map { ($0.value, $0.key) })
 
-    private static func parseLabel(_ value: Value?) throws -> String? {
-        guard let value, !value.isNull else { return nil }
+    private static func parseLabel(_ args: [String: Value]) throws -> String? {
+        guard let value = args["rawLabel"] ?? args["label"], !value.isNull else { return nil }
         let label = try nonempty(value)
-        return labels[label.lowercased()] ?? label
+        return args["rawLabel"] != nil ? label : (labels[label.lowercased()] ?? label)
+    }
+
+    private static func revision<T: NSCopying & NSSecureCoding>(of entry: CNLabeledValue<T>, value: Value) -> String {
+        let snapshot: [Value] = [.string(entry.identifier), entry.label.map(Value.string) ?? .null, value]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        // The field codecs emit only JSON primitives and containers.
+        guard let data = try? encoder.encode(snapshot) else { return "" }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private static let postalParts:
@@ -367,7 +390,27 @@ struct ContactField {
         if alternate {
             guard let name = args["calendar"]?.stringValue, let identifier = calendars[name]
             else { throw Failure.invalidValue }
-            components.calendar = Calendar(identifier: identifier)
+            let calendar = Calendar(identifier: identifier)
+            components.calendar = calendar
+            if components.year != nil {
+                guard components.isValidDate(in: calendar) else { throw Failure.invalidValue }
+            } else {
+                // Try a cycle of representative years so yearless dates can still
+                // name a valid leap-month/day combination.
+                let years: ClosedRange<Int>
+                switch identifier {
+                case .hebrew: years = 5784 ... 5802
+                case .chinese: years = 1 ... 60
+                default: years = 1440 ... 1469
+                }
+                guard
+                    years.contains(where: { year in
+                        var candidate = components
+                        candidate.year = year
+                        return candidate.isValidDate(in: calendar)
+                    })
+                else { throw Failure.invalidValue }
+            }
         } else {
             var validation = components
             validation.year = components.year ?? 2000
@@ -389,7 +432,7 @@ struct ContactField {
     }
 
     enum Failure: LocalizedError {
-        case missingFields, unsupportedField, invalidValue, invalidOperation, missingEntry, conflict
+        case missingFields, unsupportedField, invalidValue, invalidOperation, missingEntry, staleEntry, conflict
 
         var errorDescription: String? {
             switch self {
@@ -398,9 +441,10 @@ struct ContactField {
                 "A requested Contacts field is unsupported. See the tool schema for supported fields."
             case .invalidValue: "Supply a value that matches the field schema."
             case .invalidOperation:
-                "Use add with a value, set with an existing entry ID and a label or value, or remove with only an existing entry ID."
+                "Use add with a value, or use set or remove with the entry ID and expectedRevision from readback."
             case .missingEntry:
                 "The entry no longer exists on this card. Read the field again to get its current entries."
+            case .staleEntry: "The entry changed after it was read. Read the field again before editing it."
             case .conflict:
                 "The edit matches or would create duplicate entries. Read the field and select the exact entry."
             }

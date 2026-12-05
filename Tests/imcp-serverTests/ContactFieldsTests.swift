@@ -16,6 +16,7 @@ final class ContactFieldsTests: XCTestCase {
 
         try addSpouse(to: first, name: second.givenName)
         let spouseID = try XCTUnwrap(first.contactRelations.last?.identifier)
+        let spouseRevision = try relationRevision(first, id: spouseID)
         try addSpouse(to: second, name: first.givenName)
         try addSpouse(to: first, name: second.givenName)
         try addSpouse(to: second, name: first.givenName)
@@ -31,12 +32,33 @@ final class ContactFieldsTests: XCTestCase {
 
         try patch(
             first,
-            ["contactRelations": [["op": "set", "id": .string(spouseID), "value": "Synthetic Replacement"]]]
+            [
+                "contactRelations": [
+                    [
+                        "op": "set", "id": .string(spouseID), "expectedRevision": spouseRevision,
+                        "value": "Synthetic Replacement",
+                    ]
+                ]
+            ]
         )
         XCTAssertEqual(first.contactRelations.last?.identifier, spouseID)
         XCTAssertEqual(first.contactRelations.last?.label, CNLabelContactRelationSpouse)
         XCTAssertEqual(first.contactRelations.last?.value.name, "Synthetic Replacement")
-        try patch(first, ["contactRelations": [["op": "remove", "id": .string(spouseID)]]])
+        let currentRevision = try relationRevision(first, id: spouseID)
+        XCTAssertNotEqual(currentRevision, spouseRevision)
+        XCTAssertThrowsError(
+            try patch(
+                first,
+                ["contactRelations": [["op": "remove", "id": .string(spouseID), "expectedRevision": spouseRevision]]]
+            )
+        ) {
+            XCTAssertEqual(($0 as? ContactField.FieldError)?.failure, .staleEntry)
+        }
+        XCTAssertEqual(first.contactRelations.last?.value.name, "Synthetic Replacement")
+        try patch(
+            first,
+            ["contactRelations": [["op": "remove", "id": .string(spouseID), "expectedRevision": currentRevision]]]
+        )
         XCTAssertEqual(first.contactRelations, [friend])
         XCTAssertEqual(second.contactRelations.count, 1)
     }
@@ -46,13 +68,28 @@ final class ContactFieldsTests: XCTestCase {
         try addSpouse(to: card, name: "Synthetic First")
         try addSpouse(to: card, name: "Synthetic Second")
         let original = card.contactRelations
-        XCTAssertThrowsError(try patch(card, ["contactRelations": [["op": "remove", "id": "unknown-fixture-id"]]]))
+        let currentRevision = try relationRevision(card, id: original[0].identifier)
         XCTAssertThrowsError(
             try patch(
                 card,
                 [
                     "contactRelations": [
-                        ["op": "set", "id": .string(original[0].identifier), "value": "Synthetic Second"]
+                        ["op": "remove", "id": "unknown-fixture-id", "expectedRevision": currentRevision]
+                    ]
+                ]
+            )
+        ) {
+            XCTAssertEqual(($0 as? ContactField.FieldError)?.failure, .missingEntry)
+        }
+        XCTAssertThrowsError(
+            try patch(
+                card,
+                [
+                    "contactRelations": [
+                        [
+                            "op": "set", "id": .string(original[0].identifier), "expectedRevision": currentRevision,
+                            "value": "Synthetic Second",
+                        ]
                     ]
                 ]
             )
@@ -99,6 +136,10 @@ final class ContactFieldsTests: XCTestCase {
         XCTAssertNil(card.nonGregorianBirthday)
         XCTAssertEqual(card.organizationName, "")
         XCTAssertThrowsError(try patch(card, ["birthday": ["month": 2, "day": 30]]))
+        XCTAssertThrowsError(
+            try patch(card, ["nonGregorianBirthday": ["calendar": "hebrew", "year": 5786, "month": 1, "day": 31]])
+        )
+        XCTAssertThrowsError(try patch(card, ["nonGregorianBirthday": ["calendar": "islamic", "month": 13, "day": 1]]))
     }
 
     func testSelectedReadbackIncludesOnlyRequestedFieldAndStableEntryID() throws {
@@ -112,11 +153,41 @@ final class ContactFieldsTests: XCTestCase {
                 "contactRelations": [
                     [
                         "id": .string(card.contactRelations[0].identifier), "label": "spouse",
+                        "rawLabel": .string(CNLabelContactRelationSpouse),
+                        "revision": try relationRevision(card, id: card.contactRelations[0].identifier),
                         "value": "Synthetic Spouse",
                     ]
                 ]
             ]
         )
+    }
+
+    func testCustomLabelCanRoundTripWithoutBecomingStandard() throws {
+        let card = CNMutableContact()
+        try patch(card, ["contactRelations": [["op": "add", "rawLabel": "spouse", "value": "Synthetic Custom"]]])
+        try addSpouse(to: card, name: "Synthetic Standard")
+        let rows = try XCTUnwrap(ContactField.fields["contactRelations"]?.read(card).arrayValue)
+        XCTAssertEqual(rows.map { $0.objectValue?["label"] }, ["spouse", "spouse"])
+        XCTAssertEqual(rows.map { $0.objectValue?["rawLabel"] }, ["spouse", .string(CNLabelContactRelationSpouse)])
+        let entry = try XCTUnwrap(rows.first?.objectValue)
+        try patch(
+            card,
+            [
+                "contactRelations": [
+                    [
+                        "op": "set", "id": try XCTUnwrap(entry["id"]),
+                        "expectedRevision": try XCTUnwrap(entry["revision"]),
+                        "rawLabel": try XCTUnwrap(entry["rawLabel"]), "value": "Synthetic Revised",
+                    ]
+                ]
+            ]
+        )
+        XCTAssertEqual(card.contactRelations.map(\.label), ["spouse", CNLabelContactRelationSpouse])
+    }
+
+    private func relationRevision(_ card: CNMutableContact, id: String) throws -> Value {
+        let rows = ContactField.fields["contactRelations"]?.read(card).arrayValue
+        return try XCTUnwrap(rows?.first { $0.objectValue?["id"]?.stringValue == id }?.objectValue?["revision"])
     }
 
     private func addSpouse(to card: CNMutableContact, name: String) throws {

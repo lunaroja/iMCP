@@ -285,9 +285,27 @@ final class ContactsService: Service {
         }
 
         Tool(
+            name: "contacts_source_cards",
+            description:
+                "List the source cards and account names for one contact identifier from Contacts search. Select the intended source identifier before requesting a targeted edit on a linked contact.",
+            inputSchema: .object(
+                properties: ["identifier": .string(description: "Contact identifier from Contacts search or creation")],
+                required: ["identifier"],
+                additionalProperties: false
+            ),
+            annotations: .init(title: "Find Contact Source Cards", readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            let identifier = try Self.identifier(arguments)
+            guard arguments.count == 1 else { throw ContactEditError.invalidSourceLookup }
+            return try await self.runContactStore {
+                try self.sourceCards(for: identifier)
+            }
+        }
+
+        Tool(
             name: "contacts_read_fields",
             description:
-                "Read only the requested fields on one exact Contacts card. Use entry IDs from labeled fields to edit or remove individual values.",
+                "Read only the requested fields on one exact Contacts card. Use each labeled entry ID and revision to edit or remove that value. For linked contacts, choose a source with contacts_source_cards.",
             inputSchema: .object(
                 properties: [
                     "identifier": .string(description: "Exact card identifier from Contacts search or creation"),
@@ -440,6 +458,44 @@ final class ContactsService: Service {
         return identifier
     }
 
+    private struct SourceCard: Encodable {
+        let identifier: String
+        let containerIdentifier: String
+        let account: String
+    }
+
+    private func sourceCards(for identifier: String) throws -> [SourceCard] {
+        let keys = [CNContactIdentifierKey as CNKeyDescriptor]
+        var sources: [SourceCard] = []
+        do {
+            let unified = try contactStore.unifiedContact(withIdentifier: identifier, keysToFetch: keys)
+            for container in try contactStore.containers(matching: nil) {
+                let request = CNContactFetchRequest(keysToFetch: keys)
+                request.predicate = CNContact.predicateForContactsInContainer(withIdentifier: container.identifier)
+                request.unifyResults = false
+                try contactStore.enumerateContacts(with: request) { source, _ in
+                    // Only return the identifiers and account of cards linked to
+                    // the requested contact. No names or contact fields are fetched.
+                    guard
+                        source.identifier == unified.identifier
+                            || unified.isUnifiedWithContact(withIdentifier: source.identifier)
+                    else { return }
+                    sources.append(
+                        SourceCard(
+                            identifier: source.identifier,
+                            containerIdentifier: container.identifier,
+                            account: container.name
+                        )
+                    )
+                }
+            }
+        } catch {
+            throw ContactEditError.store(error)
+        }
+        guard !sources.isEmpty else { throw ContactEditError.noExactCard }
+        return sources.sorted { ($0.account, $0.identifier) < ($1.account, $1.identifier) }
+    }
+
     private func exactContact(identifier: String, fields: [String: ContactField]) throws -> CNMutableContact {
         let keys = ([CNContactIdentifierKey] + fields.values.map(\.key)) as [CNKeyDescriptor]
         let request = CNContactFetchRequest(keysToFetch: keys)
@@ -479,7 +535,8 @@ final class ContactsService: Service {
     }
 
     private enum ContactEditError: LocalizedError {
-        case missingIdentifier, noExactCard, patchOnly, unauthorized, readOnly, accountRejected, unavailable
+        case missingIdentifier, invalidSourceLookup, noExactCard, patchOnly, unauthorized, readOnly, accountRejected,
+            unavailable
 
         static func store(_ error: Error) -> ContactEditError {
             guard let contacts = error as? CNError else { return .unavailable }
@@ -496,8 +553,9 @@ final class ContactsService: Service {
         var errorDescription: String? {
             switch self {
             case .missingIdentifier: "Provide the exact Contacts card identifier."
+            case .invalidSourceLookup: "Provide only the identifier for source-card lookup."
             case .noExactCard:
-                "The identifier did not match exactly one source card. Confirm the card and its account before editing."
+                "The identifier did not match exactly one source card. Use contacts_source_cards to select the intended card and account."
             case .patchOnly: "Send fieldEdits with the identifier and omit the legacy top-level fields."
             case .unauthorized: "Contacts access or access to a requested field is denied for iMCP."
             case .readOnly: "The card or its account is read-only. Select a writable card."

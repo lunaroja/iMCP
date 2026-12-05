@@ -1,15 +1,16 @@
 # Apple Contacts fields
 
 `contacts_read_fields` reads only the fields you request from one exact source
-card. Use the identifier from Contacts search or creation. A unified identifier
-that does not resolve to one exact source card is rejected. If macOS or the
+card. Use the identifier from Contacts search or creation. For linked contacts,
+pass the search identifier to `contacts_source_cards` and choose the intended
+account and source identifier before reading or editing the card. If macOS or the
 account denies access or rejects a write, iMCP returns a Contacts-specific error.
 
 Use `contacts_update` with `identifier` and `fieldEdits` for targeted edits.
 The response contains the edited fields read back from the store. Labeled
-fields return entry IDs, labels, and values. Omit any field you do not want
-to edit. Send legacy top-level properties separately if you depend on their
-existing whole-field replacement format.
+fields return entry IDs, display labels, exact labels, values, and revisions.
+Supply only the fields you intend to edit. Send legacy top-level properties
+separately if you depend on their existing whole-field replacement format.
 
 ## Spouse and other related names
 
@@ -28,13 +29,13 @@ has its own entry.
 }
 ```
 
-An identical label and value is an idempotent add. Use `set` with an entry
-`id` and a new `value` to change the name. Omit `label` in a set to retain the
-entry's current label. Use `remove` with just the `id` to delete that entry.
-`null` as a label clears it. Familiar labels such as `spouse`, `friend`,
-`home`, and `anniversary` map to Apple labels. You can also use custom labels
-and reuse the exact label returned by the read tool. An entry ID is specific
-to a source card and field.
+An identical label and value is an idempotent add. For `set` and `remove`, pass
+the entry's `id` and its latest `revision` as `expectedRevision`. A stale edit
+requires a fresh read. Use `set` with a new `value` to change a name. Omit both
+label properties to retain the current label. Supply `label` for a familiar
+alias like `spouse`. Supply `rawLabel` for a literal label or to round-trip the
+exact label from readback. A null label clears it. Entry IDs and revisions are
+specific to a source card and field.
 
 The same entry operations work for phones, email, postal addresses, web URLs,
 other dates, social profiles, and instant message addresses. To change a
