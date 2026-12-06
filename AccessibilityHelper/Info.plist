@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>co.dododo.iMCP.SiriHelper</string>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleExecutable</key>
-	<string>iMCP Siri Helper</string>
+	<string>iMCP Accessibility Helper</string>
 	<key>CFBundleName</key>
-	<string>iMCP Siri Helper</string>
+	<string>iMCP Accessibility Helper</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>

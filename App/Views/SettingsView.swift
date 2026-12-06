@@ -151,6 +151,7 @@ struct GeneralSettingsView: View {
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra = true
     var isMenuBarExtraInserted: Bool
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var accessibilityHelperLaunchFailed = false
 
     var body: some View {
         Form {
@@ -183,9 +184,30 @@ struct GeneralSettingsView: View {
                     }
                 }
             }
+
+            Section("Accessibility Helper") {
+                Button("Request Accessibility Access") {
+                    let helper = Bundle.main.bundleURL
+                        .appendingPathComponent("Contents/Helpers/iMCP Accessibility Helper.app", isDirectory: true)
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.arguments = ["--request-accessibility"]
+                    Task { @MainActor in
+                        do {
+                            _ = try await NSWorkspace.shared.openApplication(at: helper, configuration: configuration)
+                        } catch {
+                            accessibilityHelperLaunchFailed = true
+                        }
+                    }
+                }
+                Text("The bundled helper uses one macOS permission for the Siri and Find My diagnostics.")
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("General")
+        .alert("Couldn’t open the Accessibility helper", isPresented: $accessibilityHelperLaunchFailed) {
+            Button("OK", role: .cancel) {}
+        }
         .onAppear {
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
