@@ -52,6 +52,10 @@ struct ServiceSettingsView: View {
                     .disabled(!isOn)
             }
 
+            if isOn, config.service is PhotosService {
+                FeaturedPhotosFolderSettings()
+            }
+
             if config.service is CalendarService {
                 CalendarSelectionSection(isCalendarOn: isOn)
             }
@@ -611,5 +615,31 @@ private struct AccountRow: View {
         .accessibilityValue(
             "\(selectedCount) of \(totalCount) selected, \(isExpanded ? "expanded" : "collapsed")"
         )
+    }
+}
+
+private struct FeaturedPhotosFolderSettings: View {
+    @AppStorage(FeaturedPhotos.folderBookmarkKey) private var bookmark = Data()
+
+    var body: some View {
+        Section("Featured Photos") {
+            LabeledContent("Database Folder") {
+                Button(bookmark.isEmpty ? "Choose…" : "Change…") {
+                    do {
+                        if let selected = try FeaturedPhotos.chooseDatabaseFolder() {
+                            bookmark = selected
+                        }
+                    } catch {
+                        let alert = NSAlert(error: error)
+                        alert.runModal()
+                    }
+                }
+            }
+            if !bookmark.isEmpty {
+                Button("Remove Folder Access", role: .destructive) {
+                    bookmark = Data()
+                }
+            }
+        }
     }
 }

@@ -989,6 +989,26 @@ a Swift package for reading your Voice Memos library.
 It reads transcripts from both `.m4a` and `.qta` files,
 which keep them in different places.
 
+### Featured Photos
+
+`photos_featured_list` reports the current Featured Photos collection on macOS
+27.2.1. It returns counts by default. Set `includeItems` to `true` to get the
+asset identifiers and their favorite flags. The result contains no image data.
+Hidden, trashed, and non-image assets are excluded.
+
+In iMCP **Settings → Photos → Featured Photos**, choose the `database` folder
+inside the System Photo Library. iMCP stores a read-only bookmark to that
+folder, reads the Photos database and its current write-ahead log, and checks
+every selected image against PhotoKit. It returns an error if the macOS version,
+library, or selector cannot be verified. Use **Remove Folder Access** to revoke
+this grant.
+
+The `photos_featured_favorite` tool adds missing hearts through PhotoKit. It
+checks the selection again before applying the change and reports the number of
+hearts added. A repeat on the same selection adds zero. Enable **Allow tools that
+make changes** in Photos settings to make this tool available. Photos writes
+are off by default.
+
 ### Shared Folders
 
 The Files service reaches only the folders that you add.
@@ -1007,9 +1027,8 @@ and `files_roots` lists the names.
 iMCP resolves symbolic links before it checks a path,
 so a link that points out of a shared folder is refused,
 and so are `..` and absolute paths.
-iMCP never opens a Photos library:
-it refuses to share one, or a folder inside one,
-and it refuses any path that goes through one.
+The Files service refuses to share a Photos library or a folder inside one.
+It also refuses any path that goes through one.
 
 Reading, listing, and searching are always allowed:
 

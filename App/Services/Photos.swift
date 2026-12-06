@@ -6,6 +6,7 @@ import ImageIO
 import OSLog
 import Photos
 import PhotosUI
+import SQLite3
 import UniformTypeIdentifiers
 import UserNotifications
 
@@ -29,13 +30,14 @@ private let jpegQuality = 0.8
 /// and one client limits a tool result to about 1 MB.
 private let maxContactSheetBytes = 700_000
 
-/// Reads photos and videos from the Photos library with PhotoKit.
+/// Reads photos and videos from the Photos library and optionally favorites Featured Photos.
 ///
-/// PhotoKit has no read-only access level, so the service asks for read and write access,
-/// but no tool changes the library.
+/// PhotoKit requires read/write authorization even when iMCP writes are disabled.
 /// Hidden photos are never returned.
 final class PhotosService: Service {
     static let shared = PhotosService()
+    private let featuredFavorites = FeaturedFavorites()
+    let writesEnabledByDefault = false
 
     func activate() async throws {
         log.debug("Requesting Photos library access")
@@ -209,6 +211,52 @@ final class PhotosService: Service {
             }
             try await self.requireAccess()
             return try self.fetch(request)
+        }
+
+        Tool(
+            name: "photos_featured_list",
+            description: """
+                Report the Mac Photos app's current Featured Photos selection. Returns aggregate counts \
+                for eligible images, existing favorites, and missing favorites. Optionally returns \
+                asset identifiers and favorite flags. Requires a verified macOS Photos library.
+                """,
+            inputSchema: .object(
+                properties: [
+                    "includeItems": .boolean(
+                        description: "Include asset identifiers and favorite flags",
+                        default: false
+                    )
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(title: "List Featured Photos", readOnlyHint: true, openWorldHint: false)
+        ) { arguments in
+            guard arguments.keys.allSatisfy({ $0 == "includeItems" }) else {
+                throw PhotosError.invalidArgument("Expected only includeItems")
+            }
+            let includeItems = try Self.argument("includeItems", in: arguments, as: \.boolValue) ?? false
+            try await self.requireAccess()
+            let assets = try FeaturedPhotos.current()
+            return FeaturedPhotos.summary(assets, includeItems: includeItems)
+        }
+
+        Tool(
+            name: "photos_featured_favorite",
+            description: "Add missing hearts to the Mac Photos app's current Featured Photos. Returns counts only.",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(
+                title: "Favorite Featured Photos",
+                readOnlyHint: false,
+                destructiveHint: false,
+                idempotentHint: true,
+                openWorldHint: false
+            )
+        ) { arguments in
+            guard arguments.isEmpty else {
+                throw PhotosError.invalidArgument("Favorite Featured Photos takes no arguments")
+            }
+            try await self.requireAccess()
+            return try await self.featuredFavorites.apply()
         }
 
         Tool(
@@ -2448,5 +2496,219 @@ private final class LockedValue<Wrapped>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return body(&value)
+    }
+}
+
+/// Photos does not expose Featured Photos as a public PhotoKit collection.
+enum FeaturedPhotos {
+    static let folderBookmarkKey = "featuredPhotosDatabaseFolderBookmark"
+    private static let subtypes: Set<Int32> = [301, 302, 303, 304, 305, 401, 501, 502]
+
+    enum Failure: String, LocalizedError, CustomStringConvertible {
+        case unsupportedOS = "The Featured Photos selector has only been verified on macOS 27.2.1."
+        case libraryUnavailable = "Photos could not identify the System Photo Library for Featured Photos."
+        case selectDatabaseFolder =
+            "Choose the System Photo Library database folder in iMCP Settings > Photos > Featured Photos."
+        case databaseUnavailable = "iMCP could not open the System Photo Library database read-only."
+        case wrongDatabaseFolder = "Choose the database folder inside the current System Photo Library."
+        case invalidSelection = "The Photos database could not provide a recognized Featured Photos selection."
+        case unresolvedAssets = "PhotoKit could not verify every Featured Photo in the System Photo Library."
+        case changedSelection = "Featured Photos changed before the update. Preview the new selection before retrying."
+        case updateInProgress = "Featured Photos favorites are already being updated."
+        case updateUnavailable = "At least one Featured Photo does not allow metadata edits."
+        case updateFailed =
+            "PhotoKit could not update Featured Photos favorites. Preview the current state before retrying."
+        case updateUnverified =
+            "PhotoKit completed the update, but the favorite state could not be verified. Run a preview."
+
+        var errorDescription: String? { rawValue }
+        var description: String { rawValue }
+    }
+
+    static func current() throws -> [PHAsset] {
+        let folder = try systemDatabaseFolder()
+        var stale = false
+        guard let bookmark = UserDefaults.standard.data(forKey: folderBookmarkKey),
+            let granted = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [.withSecurityScope, .withoutUI],
+                relativeTo: nil,
+                bookmarkDataIsStale: &stale
+            ),
+            !stale, sameFolder(granted, folder), granted.startAccessingSecurityScopedResource()
+        else {
+            throw Failure.selectDatabaseFolder
+        }
+        defer { granted.stopAccessingSecurityScopedResource() }
+
+        let identifiers = try readIdentifiers(from: granted.appendingPathComponent("Photos.sqlite"))
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = false
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: identifiers.sorted(), options: options)
+        let assets = (0 ..< result.count).map { result.object(at: $0) }
+        guard Set(assets.map(\.localIdentifier)) == identifiers,
+            assets.allSatisfy({ $0.mediaType == .image && !$0.isHidden })
+        else {
+            throw Failure.unresolvedAssets
+        }
+        return assets
+    }
+
+    @MainActor
+    static func chooseDatabaseFolder() throws -> Data? {
+        let expected = try systemDatabaseFolder()
+        let panel = NSOpenPanel()
+        panel.title = "Choose the Photos database folder"
+        panel.message = "Choose the database folder inside the System Photo Library. iMCP will open it read-only."
+        panel.prompt = "Allow Reading"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.treatsFilePackagesAsDirectories = true
+        panel.directoryURL = expected.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let selected = panel.url else { return nil }
+        guard sameFolder(selected, expected) else { throw Failure.wrongDatabaseFolder }
+        guard
+            let bookmark = try? selected.bookmarkData(
+                options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        else {
+            throw Failure.databaseUnavailable
+        }
+        return bookmark
+    }
+
+    private static func systemDatabaseFolder() throws -> URL {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        guard version.majorVersion == 27, version.minorVersion == 2, version.patchVersion == 1 else {
+            throw Failure.unsupportedOS
+        }
+        let library = PHPhotoLibrary.shared()
+        // The shared PhotoKit library identifies the exact system library, including on external drives.
+        // Its URL accessor is private and checked at runtime on the validated OS.
+        let selector = NSSelectorFromString("photoLibraryURL")
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
+            library.unavailabilityReason == nil, library.responds(to: selector),
+            let url = library.perform(selector)?.takeUnretainedValue() as? URL,
+            url.isFileURL, url.pathExtension == "photoslibrary"
+        else {
+            throw Failure.libraryUnavailable
+        }
+        return url.appendingPathComponent("database", isDirectory: true)
+    }
+
+    private static func sameFolder(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.standardizedFileURL.resolvingSymlinksInPath().path == rhs.standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    static func summary(_ assets: [PHAsset], includeItems: Bool) -> Value {
+        let favorites = assets.count(where: { $0.isFavorite })
+        var result: [String: Value] = [
+            "total": .int(assets.count),
+            "alreadyFavorited": .int(favorites),
+            "missingFavorites": .int(assets.count - favorites),
+        ]
+        if includeItems {
+            result["items"] = .array(
+                assets.map { .object(["@id": .string($0.localIdentifier), "isFavorite": .bool($0.isFavorite)]) }
+            )
+        }
+        return .object(result)
+    }
+
+    static func readIdentifiers(from databaseURL: URL) throws -> Set<String> {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        guard sqlite3_open_v2(databaseURL.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            throw Failure.databaseUnavailable
+        }
+        sqlite3_busy_timeout(database, 1500)
+
+        // Featured Photos includes active suggestions and Photos' second state for type 4.
+        // The key asset relationship supplies the tiles that Photos actually shows.
+        let query = """
+            SELECT suggestion.ZTYPE, suggestion.ZSUBTYPE,
+                   asset.ZHIDDEN, asset.ZTRASHEDSTATE, asset.ZKIND, asset.ZUUID
+              FROM ZSUGGESTION AS suggestion
+              JOIN Z_3SUGGESTIONSBEINGKEYASSETS AS key_asset
+                ON key_asset.Z_77SUGGESTIONSBEINGKEYASSETS = suggestion.Z_PK
+              LEFT JOIN ZASSET AS asset ON asset.Z_PK = key_asset.Z_3KEYASSETS1
+             WHERE (suggestion.ZTYPE IN (3, 4, 5) AND suggestion.ZSTATE = 1)
+                OR (suggestion.ZTYPE = 4 AND suggestion.ZSTATE = 2)
+            """
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else {
+            throw Failure.invalidSelection
+        }
+        var identifiers = Set<String>()
+        var status = sqlite3_step(statement)
+        guard status == SQLITE_ROW else { throw Failure.invalidSelection }
+        while status == SQLITE_ROW {
+            let type = sqlite3_column_int(statement, 0)
+            let subtype = sqlite3_column_int(statement, 1)
+            guard (0 ... 4).allSatisfy({ sqlite3_column_type(statement, $0) == SQLITE_INTEGER }),
+                subtypes.contains(subtype), subtype / 100 == type
+            else {
+                throw Failure.invalidSelection
+            }
+            if (2 ... 4).allSatisfy({ sqlite3_column_int(statement, $0) == 0 }) {
+                guard let value = sqlite3_column_text(statement, 5),
+                    let uuid = UUID(uuidString: String(cString: value))
+                else {
+                    throw Failure.invalidSelection
+                }
+                identifiers.insert(uuid.uuidString + "/L0/001")
+            }
+            status = sqlite3_step(statement)
+        }
+        guard status == SQLITE_DONE else { throw Failure.invalidSelection }
+        return identifiers
+    }
+}
+
+/// Serializes favorite requests through the asynchronous PhotoKit update and readback.
+private actor FeaturedFavorites {
+    private var applying = false
+
+    func apply() async throws -> Value {
+        guard !applying else { throw FeaturedPhotos.Failure.updateInProgress }
+        applying = true
+        defer { applying = false }
+        try Task.checkCancellation()
+
+        let selection = try FeaturedPhotos.current()
+        let identifiers = Set(selection.map(\.localIdentifier))
+        // Resolve the current flags again and confirm the featured membership before writing.
+        let current = try FeaturedPhotos.current()
+        guard Set(current.map(\.localIdentifier)) == identifiers else {
+            throw FeaturedPhotos.Failure.changedSelection
+        }
+        let missing = current.filter { !$0.isFavorite }
+        if !missing.isEmpty {
+            guard missing.allSatisfy({ $0.canPerform(.properties) }) else {
+                throw FeaturedPhotos.Failure.updateUnavailable
+            }
+            try Task.checkCancellation()
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    for photo in missing {
+                        PHAssetChangeRequest(for: photo).isFavorite = true
+                    }
+                }
+            } catch {
+                // PhotoKit errors may contain library details or asset identifiers.
+                throw FeaturedPhotos.Failure.updateFailed
+            }
+            let result = PHAsset.fetchAssets(withLocalIdentifiers: missing.map(\.localIdentifier), options: nil)
+            guard result.count == missing.count,
+                (0 ..< result.count).allSatisfy({ result.object(at: $0).isFavorite })
+            else {
+                throw FeaturedPhotos.Failure.updateUnverified
+            }
+        }
+        return .object(["total": .int(current.count), "addedFavorites": .int(missing.count)])
     }
 }

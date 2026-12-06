@@ -84,6 +84,26 @@ final class ServiceWritesTests: XCTestCase {
         XCTAssertTrue(MusicService.shared.areWritesEnabled(defaults: defaults))
     }
 
+    func testFeaturedPhotosFavoriteIsAnOptInWrite() async throws {
+        let service = PhotosService.shared
+        let read = "photos_featured_list"
+        let write = "photos_featured_favorite"
+
+        XCTAssertEqual(service.writeToolNames, [write])
+        XCTAssertTrue(service.isToolListed(read, defaults: defaults))
+        XCTAssertFalse(service.isToolListed(write, defaults: defaults))
+
+        do {
+            _ = try await service.call(tool: write, with: [:], defaults: defaults)
+            XCTFail("A direct call must be refused while Photos writes are off")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: write))
+        }
+
+        ServiceWrites.setEnabled(true, serviceID: service.serviceID, defaults: defaults)
+        XCTAssertTrue(service.isToolListed(write, defaults: defaults))
+    }
+
     func testANewServiceWithWritesStartsWithThemOff() {
         let service = FakeService(writesEnabledByDefault: false)
         XCTAssertFalse(service.areWritesEnabled(defaults: defaults))

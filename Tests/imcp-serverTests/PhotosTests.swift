@@ -2,10 +2,50 @@ import CoreLocation
 import Foundation
 import ImageIO
 import Photos
+import SQLite3
 import XCTest
 
 final class PhotosTests: XCTestCase {
     private typealias Cursor = PhotosService.Cursor
+
+    func testFeaturedPhotosUsesActiveKeyAssetsAndExcludesIneligibleItems() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Photos.sqlite")
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+
+        let fixture = """
+            CREATE TABLE ZSUGGESTION (Z_PK, ZTYPE, ZSUBTYPE, ZSTATE);
+            CREATE TABLE Z_3SUGGESTIONSBEINGKEYASSETS (Z_77SUGGESTIONSBEINGKEYASSETS, Z_3KEYASSETS1);
+            CREATE TABLE ZASSET (Z_PK, ZHIDDEN, ZTRASHEDSTATE, ZKIND, ZUUID);
+            INSERT INTO ZSUGGESTION VALUES (1, 3, 301, 1), (2, 5, 501, 1), (3, 3, 301, 0), (4, 4, 401, 2), (5, 5, 501, 2);
+            INSERT INTO Z_3SUGGESTIONSBEINGKEYASSETS VALUES
+                (1, 11), (2, 11), (1, 12), (1, 13), (2, 14), (3, 15), (4, 16), (5, 15);
+            INSERT INTO ZASSET VALUES
+                (11, 0, 0, 0, '11111111-1111-4111-8111-111111111111'),
+                (12, 1, 0, 0, '22222222-2222-4222-8222-222222222222'),
+                (13, 0, 1, 0, '33333333-3333-4333-8333-333333333333'),
+                (14, 0, 0, 1, '44444444-4444-4444-8444-444444444444'),
+                (15, 0, 0, 0, '55555555-5555-4555-8555-555555555555'),
+                (16, 0, 0, 0, '66666666-6666-4666-8666-666666666666');
+            """
+        XCTAssertEqual(sqlite3_exec(database, fixture, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(
+            try FeaturedPhotos.readIdentifiers(from: url),
+            ["11111111-1111-4111-8111-111111111111/L0/001", "66666666-6666-4666-8666-666666666666/L0/001"]
+        )
+
+        XCTAssertEqual(
+            sqlite3_exec(database, "UPDATE ZSUGGESTION SET ZSUBTYPE = 399 WHERE Z_PK = 1", nil, nil, nil),
+            SQLITE_OK
+        )
+        XCTAssertThrowsError(try FeaturedPhotos.readIdentifiers(from: url)) { error in
+            XCTAssertEqual(error as? FeaturedPhotos.Failure, .invalidSelection)
+        }
+    }
 
     // MARK: - Fetch arguments
 
