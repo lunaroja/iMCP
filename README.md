@@ -1003,11 +1003,22 @@ every selected image against PhotoKit. It returns an error if the macOS version,
 library, or selector cannot be verified. Use **Remove Folder Access** to revoke
 this grant.
 
-The `photos_featured_favorite` tool adds missing hearts through PhotoKit. It
-checks the selection again before applying the change and reports the number of
-hearts added. A repeat on the same selection adds zero. Enable **Allow tools that
-make changes** in Photos settings to make this tool available. Photos writes
-are off by default.
+### Favorite Photos
+
+`photos_favorite` accepts 1 to 100 explicit photo `@id` values from any Photos
+read tool. It adds missing hearts through PhotoKit and returns `total` unique
+photos and `addedFavorites`. It rejects the entire request if a photo is
+unavailable or a required edit is unsupported. Repeating the same request adds
+zero. Enable **Allow tools that make changes** in Photos settings to use it.
+An opt-in for the earlier Featured Photos action needs to be renewed for the
+broader favorite tool.
+
+To favorite Featured Photos, preview with `photos_featured_list` and set
+`includeItems` to `true` when ready to review targets. Refresh the selection
+before applying, then pass the current unfavorited photo IDs to
+`photos_favorite`. If there are none, the workflow is done.
+
+See the [Photos write audit](Docs/photos-write-audit.md) for proposed capabilities.
 
 ### Shared Folders
 

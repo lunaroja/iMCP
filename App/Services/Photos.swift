@@ -16,6 +16,7 @@ private let defaultAlbumLimit = 100
 private let defaultMaxDimension = 1024
 private let maxMaxDimension = 4096
 private let maxContactSheetCount = 30
+private let maxFavoriteCount = 100
 /// The most assets that one `photos_fetch` call examines for `query` and `near`,
 /// so that a filter that matches few photos in a large library still returns promptly.
 private let maxScannedAssets = 5000
@@ -30,13 +31,15 @@ private let jpegQuality = 0.8
 /// and one client limits a tool result to about 1 MB.
 private let maxContactSheetBytes = 700_000
 
-/// Reads photos and videos from the Photos library and optionally favorites Featured Photos.
+/// Reads photos and videos from the Photos library and optionally favorites photos.
 ///
 /// PhotoKit requires read/write authorization even when iMCP writes are disabled.
 /// Hidden photos are never returned.
 final class PhotosService: Service {
     static let shared = PhotosService()
-    private let featuredFavorites = FeaturedFavorites()
+    private let favorites = PhotoFavorites()
+    // An opt-in for the former Featured-only tool does not authorize this wider action.
+    let serviceID = "PhotosService.2"
     let writesEnabledByDefault = false
 
     func activate() async throws {
@@ -241,22 +244,31 @@ final class PhotosService: Service {
         }
 
         Tool(
-            name: "photos_featured_favorite",
-            description: "Add missing hearts to the Mac Photos app's current Featured Photos. Returns counts only.",
-            inputSchema: .object(properties: [:], additionalProperties: false),
+            name: "photos_favorite",
+            description: "Add missing hearts to specific visible photos in the library. Returns counts only.",
+            inputSchema: .object(
+                properties: [
+                    "ids": .array(
+                        description: "Photo @id values from Photos read tools",
+                        items: .string(),
+                        minItems: 1,
+                        maxItems: maxFavoriteCount
+                    )
+                ],
+                required: ["ids"],
+                additionalProperties: false
+            ),
             annotations: .init(
-                title: "Favorite Featured Photos",
+                title: "Favorite Photos",
                 readOnlyHint: false,
                 destructiveHint: false,
                 idempotentHint: true,
                 openWorldHint: false
             )
         ) { arguments in
-            guard arguments.isEmpty else {
-                throw PhotosError.invalidArgument("Favorite Featured Photos takes no arguments")
-            }
+            let ids = try Self.favoriteIDs(from: arguments)
             try await self.requireAccess()
-            return try await self.featuredFavorites.apply()
+            return try await self.favorites.apply(to: ids)
         }
 
         Tool(
@@ -1347,13 +1359,13 @@ final class PhotosService: Service {
     /// A hidden asset gets the same error as an unknown identifier,
     /// because fetching by identifier includes hidden assets.
     private func visibleAsset(withID id: String) throws -> PHAsset {
-        guard let result = visibleAssets(withIDs: [id])[id] else {
+        guard let result = Self.visibleAssets(withIDs: [id])[id] else {
             throw PhotosError.photoNotFound(id)
         }
         return try result.get()
     }
 
-    private func visibleAssets(withIDs ids: [String]) -> [String: Result<PHAsset, PhotosError>] {
+    fileprivate static func visibleAssets(withIDs ids: [String]) -> [String: Result<PHAsset, PhotosError>] {
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: Array(Set(ids)), options: nil)
         var assets: [String: PHAsset] = [:]
         for index in 0 ..< fetched.count {
@@ -1459,7 +1471,7 @@ final class PhotosService: Service {
     }
 
     private func contactSheet(for request: ContactSheetRequest) async throws -> Value {
-        let found = visibleAssets(withIDs: request.ids)
+        let found = Self.visibleAssets(withIDs: request.ids)
         var assets: [PHAsset] = []
         for (index, id) in request.ids.enumerated() {
             guard let asset = try? found[id]?.get() else {
@@ -1640,7 +1652,7 @@ final class PhotosService: Service {
         )
         return Self.pickedList(outcome) { ids in
             var values: [String: Value] = [:]
-            for case let (id, .success(asset)) in visibleAssets(withIDs: ids) {
+            for case let (id, .success(asset)) in Self.visibleAssets(withIDs: ids) {
                 values[id] = Self.value(
                     of: asset,
                     metadata: Self.metadata(of: asset, resource: Self.primaryResource(of: asset))
@@ -2345,6 +2357,22 @@ final class PhotosService: Service {
         referenceFiles.removeAll()
     }
 
+    static func favoriteIDs(from arguments: [String: Value]) throws -> [String] {
+        guard arguments.count == 1,
+            let values = try argument("ids", in: arguments, as: \.arrayValue),
+            (1 ... maxFavoriteCount).contains(values.count)
+        else {
+            throw PhotosError.invalidArgument("Provide ids with 1 to \(maxFavoriteCount) photo identifiers")
+        }
+        var seen = Set<String>()
+        return try values.compactMap { value in
+            guard let id = value.stringValue, !id.isEmpty, id.utf8.count <= 256 else {
+                throw PhotosError.invalidArgument("ids must contain photo identifiers")
+            }
+            return seen.insert(id).inserted ? id : nil
+        }
+    }
+
     // MARK: - Arguments
 
     /// Returns an optional argument, or throws if it is present with the wrong type.
@@ -2513,13 +2541,6 @@ enum FeaturedPhotos {
         case wrongDatabaseFolder = "Choose the database folder inside the current System Photo Library."
         case invalidSelection = "The Photos database could not provide a recognized Featured Photos selection."
         case unresolvedAssets = "PhotoKit could not verify every Featured Photo in the System Photo Library."
-        case changedSelection = "Featured Photos changed before the update. Preview the new selection before retrying."
-        case updateInProgress = "Featured Photos favorites are already being updated."
-        case updateUnavailable = "At least one Featured Photo does not allow metadata edits."
-        case updateFailed =
-            "PhotoKit could not update Featured Photos favorites. Preview the current state before retrying."
-        case updateUnverified =
-            "PhotoKit completed the update, but the favorite state could not be verified. Run a preview."
 
         var errorDescription: String? { rawValue }
         var description: String { rawValue }
@@ -2670,26 +2691,37 @@ enum FeaturedPhotos {
 }
 
 /// Serializes favorite requests through the asynchronous PhotoKit update and readback.
-private actor FeaturedFavorites {
+private actor PhotoFavorites {
+    private enum Failure: String, LocalizedError, CustomStringConvertible {
+        case unavailable = "At least one requested photo is unavailable."
+        case updateInProgress = "Photos favorites are already being updated."
+        case updateUnavailable = "At least one requested photo does not allow metadata edits."
+        case updateFailed = "PhotoKit could not update favorites. Check the current state before retrying."
+        case updateUnverified = "PhotoKit completed the update, but the favorite state could not be verified."
+
+        var errorDescription: String? { rawValue }
+        var description: String { rawValue }
+    }
+
     private var applying = false
 
-    func apply() async throws -> Value {
-        guard !applying else { throw FeaturedPhotos.Failure.updateInProgress }
+    func apply(to ids: [String]) async throws -> Value {
+        guard !applying else { throw Failure.updateInProgress }
         applying = true
         defer { applying = false }
         try Task.checkCancellation()
 
-        let selection = try FeaturedPhotos.current()
-        let identifiers = Set(selection.map(\.localIdentifier))
-        // Resolve the current flags again and confirm the featured membership before writing.
-        let current = try FeaturedPhotos.current()
-        guard Set(current.map(\.localIdentifier)) == identifiers else {
-            throw FeaturedPhotos.Failure.changedSelection
+        let resolved = PhotosService.visibleAssets(withIDs: ids)
+        let photos = try ids.map { id in
+            guard let result = resolved[id], case .success(let photo) = result, photo.mediaType == .image else {
+                throw Failure.unavailable
+            }
+            return photo
         }
-        let missing = current.filter { !$0.isFavorite }
+        let missing = photos.filter { !$0.isFavorite }
         if !missing.isEmpty {
             guard missing.allSatisfy({ $0.canPerform(.properties) }) else {
-                throw FeaturedPhotos.Failure.updateUnavailable
+                throw Failure.updateUnavailable
             }
             try Task.checkCancellation()
             do {
@@ -2700,15 +2732,15 @@ private actor FeaturedFavorites {
                 }
             } catch {
                 // PhotoKit errors may contain library details or asset identifiers.
-                throw FeaturedPhotos.Failure.updateFailed
+                throw Failure.updateFailed
             }
             let result = PHAsset.fetchAssets(withLocalIdentifiers: missing.map(\.localIdentifier), options: nil)
             guard result.count == missing.count,
                 (0 ..< result.count).allSatisfy({ result.object(at: $0).isFavorite })
             else {
-                throw FeaturedPhotos.Failure.updateUnverified
+                throw Failure.updateUnverified
             }
         }
-        return .object(["total": .int(current.count), "addedFavorites": .int(missing.count)])
+        return .object(["total": .int(photos.count), "addedFavorites": .int(missing.count)])
     }
 }

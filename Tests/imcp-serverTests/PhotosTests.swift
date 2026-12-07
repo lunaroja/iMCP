@@ -47,6 +47,24 @@ final class PhotosTests: XCTestCase {
         }
     }
 
+    func testFavoriteRequiresExplicitBoundedPhotoIDs() throws {
+        XCTAssertEqual(
+            try PhotosService.favoriteIDs(from: ["ids": ["photo-a", "photo-b", "photo-a"]]),
+            ["photo-a", "photo-b"]
+        )
+        let invalid: [[String: Value]] = [
+            [:],
+            ["ids": []],
+            ["ids": [""]],
+            ["ids": [1]],
+            ["ids": ["photo-a"], "album": "Favorites"],
+            ["ids": .array(Array(repeating: .string("photo-a"), count: 101))],
+        ]
+        for arguments in invalid {
+            XCTAssertThrowsError(try PhotosService.favoriteIDs(from: arguments))
+        }
+    }
+
     // MARK: - Fetch arguments
 
     func testFetchDefaults() throws {

@@ -84,12 +84,14 @@ final class ServiceWritesTests: XCTestCase {
         XCTAssertTrue(MusicService.shared.areWritesEnabled(defaults: defaults))
     }
 
-    func testFeaturedPhotosFavoriteIsAnOptInWrite() async throws {
+    func testFavoritingPhotosRequiresAFreshOptIn() async throws {
         let service = PhotosService.shared
         let read = "photos_featured_list"
-        let write = "photos_featured_favorite"
+        let write = "photos_favorite"
+        ServiceWrites.setEnabled(true, serviceID: "PhotosService", defaults: defaults)
 
         XCTAssertEqual(service.writeToolNames, [write])
+        XCTAssertFalse(service.tools.contains { $0.name == "photos_featured_favorite" })
         XCTAssertTrue(service.isToolListed(read, defaults: defaults))
         XCTAssertFalse(service.isToolListed(write, defaults: defaults))
 

@@ -14,6 +14,9 @@ protocol Service {
     /// A service whose write tools are new turns this off.
     /// See `ServiceWrites`.
     var writesEnabledByDefault: Bool { get }
+
+    /// The identity used for the write opt-in. A wider grant may require a new identity.
+    var serviceID: String { get }
 }
 
 extension Service {
