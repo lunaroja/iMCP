@@ -2,7 +2,9 @@ import AppKit
 import Darwin
 
 @MainActor
-final class FindMyAccessibilityClient {
+final class AccessibilityHelperClient {
+    private static var opening = false
+
     private let descriptor: Int32
     private let helper: NSRunningApplication
 
@@ -16,7 +18,11 @@ final class FindMyAccessibilityClient {
         if !helper.isTerminated { helper.terminate() }
     }
 
-    static func open() async throws -> FindMyAccessibilityClient {
+    static func open() async throws -> AccessibilityHelperClient {
+        guard !opening else { throw AccessibilityLink.Error.unavailable }
+        opening = true
+        defer { opening = false }
+
         let bundleURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
             .appendingPathComponent(AccessibilityLink.helperName, isDirectory: true)
         guard let helperID = Bundle(url: bundleURL)?.bundleIdentifier,
@@ -49,7 +55,7 @@ final class FindMyAccessibilityClient {
             let descriptor = try await Task.detached {
                 try Self.acceptHelper(listener: listener, requirePID: pid, requirement: requirement)
             }.value
-            return FindMyAccessibilityClient(descriptor: descriptor, helper: launched)
+            return AccessibilityHelperClient(descriptor: descriptor, helper: launched)
         } catch {
             if !launched.isTerminated { launched.terminate() }
             throw error
@@ -91,7 +97,7 @@ final class FindMyAccessibilityClient {
     func result(person: String) async throws -> [String: String] {
         let descriptor = self.descriptor
         let reply = try await Task.detached {
-            try AccessibilityLink.send(AccessibilityLink.Request(person: person), to: descriptor)
+            try AccessibilityLink.send(AccessibilityLink.Request.findMy(person: person), to: descriptor)
             return try AccessibilityLink.receive(AccessibilityLink.Reply.self, from: descriptor, timeout: .seconds(8))
         }.value
         switch reply {
@@ -101,6 +107,22 @@ final class FindMyAccessibilityClient {
         case .result(let result):
             guard FindMyPeopleRows.isValidAccessibilityResult(result) else { throw AccessibilityLink.Error.row }
             return result
+        }
+    }
+
+    func sendToSiri(_ prompt: String) async throws -> String {
+        let descriptor = self.descriptor
+        let reply = try await Task.detached {
+            try AccessibilityLink.send(AccessibilityLink.Request.siri(prompt: prompt), to: descriptor)
+            return try AccessibilityLink.receive(
+                AccessibilityLink.SiriReply.self,
+                from: descriptor,
+                timeout: .seconds(40)
+            )
+        }.value
+        switch reply {
+        case .response(let text): return text
+        case .failed(let failure): throw failure
         }
     }
 

@@ -56,34 +56,14 @@ private func nonemptyText(_ node: AXUIElement, attribute name: String) -> Bool {
     return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
-// Launch Services starts this helper as a separate app so its Accessibility grant applies.
-// Only its enclosing, same-team signed iMCP app can send a request.
-func serveFindMyLookupIfRequested() throws -> Bool {
-    let helper = Bundle.main.bundleURL
-    let helpers = helper.deletingLastPathComponent()
-    let contents = helpers.deletingLastPathComponent()
-    guard helpers.lastPathComponent == "Helpers", contents.lastPathComponent == "Contents",
-        let host = Bundle(url: contents.deletingLastPathComponent())?.bundleIdentifier
-    else { throw AccessibilityLink.Error.authentication }
-
-    let socketPath = AccessibilityLink.socketPath(hostIdentifier: host)
-    guard LocalSocket.hasSocket(at: socketPath) else { return false }
-    let descriptor = try LocalSocket.connect(to: socketPath)
-    defer { close(descriptor) }
-    let requirement = try AccessibilityLink.requirement(identifier: host)
-    guard LocalSocket.peerSatisfies(requirement, descriptor: descriptor, usesDynamicCode: false) else {
-        throw AccessibilityLink.Error.authentication
-    }
-
-    let request = try AccessibilityLink.receive(AccessibilityLink.Request.self, from: descriptor, timeout: .seconds(4))
-    let person = request.person
+func serveFindMyLookup(person: String, descriptor: Int32) throws {
     guard person.utf8.count <= 256, !FindMyPeopleRows.normalizedName(person).isEmpty else {
         try AccessibilityLink.send(AccessibilityLink.Reply.row, to: descriptor)
-        return true
+        return
     }
     guard AXIsProcessTrusted() else {
         try AccessibilityLink.send(AccessibilityLink.Reply.permission, to: descriptor)
-        return true
+        return
     }
 
     let nodes: [AXUIElement]
@@ -91,7 +71,7 @@ func serveFindMyLookupIfRequested() throws -> Bool {
         nodes = try findMyPeopleElements()
     } catch {
         try AccessibilityLink.send(AccessibilityLink.Reply.window, to: descriptor)
-        return true
+        return
     }
     let descriptions = nodes.compactMap { node -> String? in
         guard attribute(node, kAXRoleAttribute) as? String == kAXButtonRole else { return nil }
@@ -99,11 +79,11 @@ func serveFindMyLookupIfRequested() throws -> Bool {
     }
     guard let result = FindMyPeopleRows.accessibilityResult(descriptions: descriptions, person: person) else {
         try AccessibilityLink.send(AccessibilityLink.Reply.row, to: descriptor)
-        return true
+        return
     }
 
     try AccessibilityLink.send(AccessibilityLink.Reply.result(result), to: descriptor)
     _ = try AccessibilityLink.receive(AccessibilityLink.Consent.self, from: descriptor, timeout: .seconds(40))
     try AccessibilityLink.send(AccessibilityLink.Permission(granted: AXIsProcessTrusted()), to: descriptor)
-    return true
+    return
 }

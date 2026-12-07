@@ -39,6 +39,14 @@ struct ServiceSettingsView: View {
                 }
             }
 
+            if config.service is SiriService {
+                Section("Accessibility") {
+                    Text(
+                        "Grant Accessibility to the bundled helper from General. Siri may ask you to confirm some actions in its own window."
+                    )
+                }
+            }
+
             if config.service is FindMyPeopleService {
                 FindMyPeopleSettings()
             }

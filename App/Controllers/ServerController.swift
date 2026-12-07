@@ -66,6 +66,7 @@ enum ServiceRegistry {
             PhotosService.shared,
             RemindersService.shared,
             ShortcutsService.shared,
+            SiriService.shared,
             UtilitiesService.shared,
             VoiceMemosService.shared,
         ]
@@ -95,6 +96,7 @@ enum ServiceRegistry {
         photosEnabled: Binding<Bool>,
         remindersEnabled: Binding<Bool>,
         shortcutsEnabled: Binding<Bool>,
+        siriEnabled: Binding<Bool>,
         utilitiesEnabled: Binding<Bool>,
         voiceMemosEnabled: Binding<Bool>,
         voicemailEnabled: Binding<Bool>,
@@ -231,6 +233,14 @@ enum ServiceRegistry {
                 binding: shortcutsEnabled
             ),
             ServiceConfig(
+                name: "Siri",
+                summary: "Ask Siri for help and continue the conversation with follow-up questions.",
+                iconName: "waveform.circle.fill",
+                color: .purple,
+                service: SiriService.shared,
+                binding: siriEnabled
+            ),
+            ServiceConfig(
                 name: "Voice Memos",
                 summary: "Fetch recordings from Voice Memos, with their transcripts and audio.",
                 iconName: "waveform",
@@ -298,6 +308,7 @@ final class ServerController: ObservableObject {
     @AppStorage("photosEnabled") private var photosEnabled = false
     @AppStorage("remindersEnabled") private var remindersEnabled = false
     @AppStorage("shortcutsEnabled") private var shortcutsEnabled = false
+    @AppStorage(SiriService.enabledKey) private var siriEnabled = false
     @AppStorage("utilitiesEnabled") private var utilitiesEnabled = true  // Default enabled
     @AppStorage("voiceMemosEnabled") private var voiceMemosEnabled = false
     @AppStorage("voicemailEnabled") private var voicemailEnabled = false
@@ -332,6 +343,7 @@ final class ServerController: ObservableObject {
             photosEnabled: $photosEnabled,
             remindersEnabled: $remindersEnabled,
             shortcutsEnabled: $shortcutsEnabled,
+            siriEnabled: $siriEnabled,
             utilitiesEnabled: $utilitiesEnabled,
             voiceMemosEnabled: $voiceMemosEnabled,
             voicemailEnabled: $voicemailEnabled,
@@ -465,17 +477,20 @@ final class ServerController: ObservableObject {
             UserDefaults.standard.set(enabled, forKey: ContactPhotoEditor.enabledKey(for: name))
         }
         disabledTools = tools
+        if name == SiriService.toolName { SiriService.shared.refreshAvailability() }
     }
 
     /// Tells clients to list the tools again after a service's "Allow tools that make changes" setting
     /// changed which of its tools it offers.
     func toolListChanged() {
+        SiriService.shared.refreshAvailability()
         Task { await networkManager.updateServiceBindings(self.currentServiceBindings) }
     }
 
     func setService(_ config: ServiceConfig, enabled: Bool) {
         objectWillChange.send()
         config.binding.wrappedValue = enabled
+        if config.service is SiriService { SiriService.shared.refreshAvailability() }
 
         // Sending uses Apple Events. Only the Messages read tools need the database grant.
         let requiresActivation =
@@ -597,6 +612,7 @@ final class ServerController: ObservableObject {
         credentialSessions.remove(connectionID)
         cancelApproval(for: connectionID)
         PhotosService.removeReferenceFiles(for: connectionID)
+        SiriService.shared.connectionClosed(connectionID)
     }
 
     /// Stops waiting for a decision on a connection that closed.
@@ -713,6 +729,7 @@ final class ServerController: ObservableObject {
     }
 
     func setEnabled(_ enabled: Bool) async {
+        SiriService.shared.refreshAvailability()
         await networkManager.setEnabled(enabled)
         if !enabled { await HomeService.shared.managed?.stop() }
         updateServerStatus(enabled ? "Running" : "Disabled")

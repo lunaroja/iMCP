@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import Darwin
 
-// Diagnostics are local. The one lookup request comes from the authenticated
+// Diagnostics are local. Service requests come from the authenticated
 // iMCP host. No argument can select a target app or specify a Siri prompt.
 
 func attribute(_ node: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -43,7 +43,7 @@ if arguments.isEmpty {
     let application = NSApplication.shared
     DispatchQueue.main.async {
         do {
-            if try !serveFindMyLookupIfRequested() { requestAccessibility() }
+            if try !serveAccessibilityRequestIfPresent() { requestAccessibility() }
             exit(0)
         } catch {
             exit(1)

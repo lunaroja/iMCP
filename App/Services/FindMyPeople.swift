@@ -41,7 +41,7 @@ final class FindMyPeopleService: Service {
         defer { lookupInProgress = false }
 
         do {
-            let client = try await FindMyAccessibilityClient.open()
+            let client = try await AccessibilityHelperClient.open()
             defer { client.close() }
             let result = try await client.result(person: approved)
             try Task.checkCancellation()

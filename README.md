@@ -1100,6 +1100,19 @@ Check Notes before retrying a request whose outcome is uncertain. For
 readback using iMCP, look up the new note with `notes_fetch` and pass its
 `@id` to `notes_read`. The creation receipt uses a separate Automation ID.
 
+### Siri
+
+Enable **Siri** under **Settings → Services**, then turn on **Allow tools that make changes**.
+Grant Accessibility to the bundled helper from **Settings → General**. Siri must be enabled
+on a Mac with the Siri chat app and an unlocked desktop session. Siri may ask you to confirm
+an action in its own window.
+
+Call `siri_conversation` with a `prompt` to start a new chat. Pass the returned
+`conversation_id` with each follow-up on the same MCP connection. iMCP uses one Siri
+conversation at a time and releases it on disconnect or after about three minutes of
+inactivity. If Siri's visible conversation changes or iMCP cannot verify the reply, check
+Siri before retrying. Siri keeps its own chat history.
+
 ### Find My People
 
 Enable **Find My People** separately in iMCP settings and enter one exact display

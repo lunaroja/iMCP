@@ -3,10 +3,13 @@ import Foundation
 import Security
 
 /// The socket is only a rendezvous. Both peers authenticate kernel-supplied audit tokens
-/// before exchanging the one approved Find My display name or any result.
+/// before exchanging Find My or Siri data.
 enum AccessibilityLink {
     static let helperName = "iMCP Accessibility Helper.app"
-    private static let maximumMessageLength = 2048
+    private static let maximumMessageLength = 64 * 1024
+    static let siriIdleTimeout: Duration = .seconds(180)
+    static let maximumSiriPromptBytes = 2 * 1024
+    static let maximumSiriReplyBytes = 8 * 1024
 
     enum Error: LocalizedError {
         case unavailable, authentication, permission, window, row
@@ -22,8 +25,29 @@ enum AccessibilityLink {
         }
     }
 
-    struct Request: Codable {
-        let person: String
+    enum Request: Codable {
+        case findMy(person: String)
+        case siri(prompt: String)
+    }
+
+    enum SiriReply: Codable, Sendable {
+        case response(String)
+        case failed(SiriFailure)
+    }
+
+    enum SiriFailure: String, Codable, LocalizedError {
+        case window, changed, unverified, tooLong, permission
+
+        var errorDescription: String? {
+            switch self {
+            case .window: "Open a single Siri chat window in an unlocked macOS session."
+            case .changed: "The Siri conversation or draft changed. No follow-up was sent."
+            case .unverified:
+                "iMCP could not verify Siri’s reply. Check Siri for the result or a confirmation before sending another prompt."
+            case .tooLong: "The Siri prompt or reply exceeds the service text limit."
+            case .permission: AccessibilityLink.Error.permission.errorDescription
+            }
+        }
     }
 
     enum Reply: Codable, Sendable {
