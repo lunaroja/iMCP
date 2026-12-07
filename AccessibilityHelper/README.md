@@ -26,4 +26,5 @@ rm "$log"
 A passing Siri run prints `Native two-turn test passed` and leaves a synthetic
 conversation in Siri history. The Find My probe prints control counts and
 never prints a person, row, or location. It does not navigate Find My. The
-existing Find My MCP tool still uses OCR and its local confirmation.
+opt-in Find My MCP tool uses the same helper, with a local confirmation in
+iMCP before any result is shared.

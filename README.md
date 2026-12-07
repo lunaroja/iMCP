@@ -1089,26 +1089,22 @@ Check Notes before retrying a request whose outcome is uncertain. For
 readback using iMCP, look up the new note with `notes_fetch` and pass its
 `@id` to `notes_read`. The creation receipt uses a separate Automation ID.
 
-### Find My People prototype
+### Find My People
 
 Enable **Find My People** separately in iMCP settings and enter one exact display
-name from Find My. iMCP requires its own Screen Recording approval. Open the
-English-language Find My app to **People** and keep the approved row fully
-visible in an unlocked desktop session.
+name from Find My. Under **iMCP Settings → General**, request Accessibility
+for the bundled helper. Open one Find My window on **People** in an unlocked
+desktop session. Keep the approved row visible.
 
-Call `find_my_person` with the exact approved name as `person`. iMCP captures one
-Find My window and reads the visible sidebar locally. Confirm the captured tab
-and row in the iMCP preview. The result can contain a built-in label (Home, Work,
-School, or Nearby) or a U.S. city and state, plus Apple's displayed last-seen age.
-A selected row that shows a separate Nearby badge, address, and age returns
-Nearby and the age. Address-like or unrecognized place text is withheld. A row
-that shows **Paused** returns `{"status":"paused"}`. An explicit no-location row returns
-`{"status":"unavailable"}`. Both contain only the status, even if the native
-paused row displays an earlier place. A client may retain the result. iMCP does
-not save captures, recognized rows, or lookup history.
+Call `find_my_person` with the exact approved name as `person` and confirm
+the result in the local iMCP preview. The helper uses Accessibility to read
+only the approved row and returns a coarse place when available, plus the
+displayed last-seen age. When sharing is paused or the location is unavailable,
+only the status is returned. An address or an unrecognized place stays local.
+The client may retain the result.
 
-The prototype uses manual tab selection and confirmation for every call. Use
-only synthetic data with unsigned debug builds.
+The helper and iMCP authenticate each other before sending the request or
+reply. The lookup requires no Screen Recording permission.
 
 ### Notes Database Access
 

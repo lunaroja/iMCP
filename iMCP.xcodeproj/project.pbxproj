@@ -128,6 +128,10 @@
 		C1E5161B0000000000000014 /* SignatureServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161B0000000000000005 /* SignatureServiceTests.swift */; };
 		C1E5161B0000000000000015 /* SignatureService.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = C1E5161B0000000000000001 /* SignatureService.xpc */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		ACCE55010000000000000001 /* iMCP Accessibility Helper.app in Embed Accessibility Helper */ = {isa = PBXBuildFile; fileRef = ACCE55010000000000000002 /* iMCP Accessibility Helper.app */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		ACCE55010000000000000010 /* LocalSocket.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EC5A1E70000000000000001 /* LocalSocket.swift */; };
+		ACCE55010000000000000011 /* ClientSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1E5161A0000000000000001 /* ClientSignature.swift */; };
+		ACCE55010000000000000012 /* AccessibilityLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACCE55010000000000000015 /* AccessibilityLink.swift */; };
+		ACCE55010000000000000013 /* FindMyPeopleRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = B15100000000000000000011 /* ../../App/Services/FindMyPeopleRows.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -282,6 +286,7 @@
 		C1E5161B0000000000000004 /* SignatureService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SignatureService.swift; path = ../../App/Controllers/SignatureService.swift; sourceTree = "<group>"; };
 		C1E5161B0000000000000005 /* SignatureServiceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SignatureServiceTests.swift; sourceTree = "<group>"; };
 		ACCE55010000000000000002 /* iMCP Accessibility Helper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "iMCP Accessibility Helper.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		ACCE55010000000000000015 /* AccessibilityLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Services/AccessibilityLink.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -550,6 +555,7 @@
 				A20000000000000000000001 /* Shared */,
 				F8F44EB72D5908D00075D79C /* CLI */,
 				C1E5161B0000000000000002 /* SignatureService */,
+				ACCE55010000000000000015 /* AccessibilityLink.swift */,
 				F8F44E6E2D59038D0075D79C /* Products */,
 				ACCE55010000000000000006 /* AccessibilityHelper */,
 				13058B0C8A894B6DB0A7D2A8 /* Frameworks */,
@@ -978,6 +984,10 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ACCE55010000000000000010 /* LocalSocket.swift in Sources */,
+				ACCE55010000000000000011 /* ClientSignature.swift in Sources */,
+				ACCE55010000000000000012 /* AccessibilityLink.swift in Sources */,
+				ACCE55010000000000000013 /* FindMyPeopleRows.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

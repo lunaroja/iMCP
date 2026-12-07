@@ -2,8 +2,8 @@ import AppKit
 import ApplicationServices
 import Darwin
 
-// The helper runs local diagnostics. It does not listen for MCP calls or accept
-// a prompt, person, or Accessibility target from the caller.
+// Diagnostics are local. The one lookup request comes from the authenticated
+// iMCP host. No argument can select a target app or specify a Siri prompt.
 
 func attribute(_ node: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -37,15 +37,33 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.isEmpty {
+    // Check in with Launch Services before waiting for the host’s request.
+    // openApplication must be able to return this process's PID first.
+    let application = NSApplication.shared
+    DispatchQueue.main.async {
+        do {
+            if try !serveFindMyLookupIfRequested() { requestAccessibility() }
+            exit(0)
+        } catch {
+            exit(1)
+        }
+    }
+    application.run()
+    exit(0)
+}
 if arguments == ["--request-accessibility"] {
+    requestAccessibility()
+    exit(0)
+}
+
+func requestAccessibility() {
     let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
     print(
         AXIsProcessTrustedWithOptions(options)
             ? "Accessibility is enabled." : "Enable Accessibility in System Settings, then retry."
     )
-    exit(0)
 }
-
 guard arguments == ["--siri-test"] || arguments == ["--find-my-probe"] else {
     fail("Use --request-accessibility, --siri-test, or --find-my-probe.")
 }
@@ -53,7 +71,7 @@ guard AXIsProcessTrusted() else {
     fail("Enable Accessibility for iMCP Accessibility Helper, then run the test again.")
 }
 if arguments == ["--find-my-probe"] {
-    probeFindMy()
+    do { try probeFindMy() } catch { fail(error.localizedDescription) }
     exit(0)
 }
 let siriApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.campo")

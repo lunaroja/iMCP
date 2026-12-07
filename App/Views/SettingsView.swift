@@ -190,7 +190,6 @@ struct GeneralSettingsView: View {
                     let helper = Bundle.main.bundleURL
                         .appendingPathComponent("Contents/Helpers/iMCP Accessibility Helper.app", isDirectory: true)
                     let configuration = NSWorkspace.OpenConfiguration()
-                    configuration.arguments = ["--request-accessibility"]
                     Task { @MainActor in
                         do {
                             _ = try await NSWorkspace.shared.openApplication(at: helper, configuration: configuration)
@@ -199,7 +198,7 @@ struct GeneralSettingsView: View {
                         }
                     }
                 }
-                Text("The bundled helper uses one macOS permission for the Siri and Find My diagnostics.")
+                Text("The bundled helper uses one macOS permission for Find My and the Siri test.")
                     .foregroundStyle(.secondary)
             }
         }

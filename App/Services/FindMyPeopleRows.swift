@@ -1,57 +1,5 @@
 import Foundation
 
-/// A deadline bounds the tool call even if capture or Vision has not returned.
-/// Keep the worker slot occupied until the private image is no longer in use.
-@MainActor
-final class FindMyWindowWork {
-    enum WorkError: Error, Equatable {
-        case busy, timedOut
-    }
-
-    private var isWorking = false
-
-    func run<Output: Sendable>(
-        timeout: Duration,
-        operation: @escaping @Sendable () async throws -> Output
-    ) async throws -> Output {
-        try Task.checkCancellation()
-        guard !isWorking else { throw WorkError.busy }
-        isWorking = true
-
-        let (results, output) = AsyncThrowingStream<Output, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let worker = Task.detached(priority: .userInitiated) {
-            do {
-                let result = try await operation()
-                await self.workerFinished()
-                output.yield(result)
-                output.finish()
-            } catch {
-                await self.workerFinished()
-                output.finish(throwing: error)
-            }
-        }
-        let deadline = Task {
-            do {
-                try await Task.sleep(for: timeout)
-                output.finish(throwing: WorkError.timedOut)
-            } catch {}
-        }
-        defer {
-            deadline.cancel()
-            worker.cancel()
-        }
-
-        var iterator = results.makeAsyncIterator()
-        guard let result = try await iterator.next() else { throw CancellationError() }
-        try Task.checkCancellation()
-        return result
-    }
-
-    private func workerFinished() {
-        isWorking = false
-    }
-}
-
 enum FindMyPeopleRows {
     private static let coarseLabels: Set<String> = ["Home", "Work", "School", "Nearby"]
 
@@ -66,84 +14,76 @@ enum FindMyPeopleRows {
         "highway", "hwy", "lane", "ln", "parkway", "pkwy", "rd", "road", "st", "street", "way",
     ]
 
-    // Vision's normalized bounds are converted to window points with a top-left origin.
-    struct Line {
-        let text: String
-        let bounds: CGRect
-        let confidence: Float
-    }
-
-    struct Match {
-        let name: Line
-        let detail: Line
-        let tabs: CGRect
-        let result: [String: String]
-    }
-
     static func normalizedName(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
             .precomposedStringWithCanonicalMapping
             .lowercased()
     }
 
-    static func match(lines: [Line], person: String) -> Match? {
-        let trustedLines = lines.filter { $0.confidence >= 0.8 }.sorted { $0.bounds.minY < $1.bounds.minY }
-        guard
-            let people = trustedLines.first(where: { $0.text == "People" && $0.bounds.midY < 180 }),
-            let devices = trustedLines.first(where: {
-                $0.text == "Devices" && $0.bounds.minX > people.bounds.maxX
-                    && abs($0.bounds.midY - people.bounds.midY) < 12
-            }),
-            let items = trustedLines.first(where: {
-                $0.text == "Items" && $0.bounds.minX > devices.bounds.maxX
-                    && abs($0.bounds.midY - people.bounds.midY) < 12
-            })
+    /// Find My exposes the People button as a description beginning with the display name.
+    /// Preserve the full name, including any comma, before splitting the remaining fields.
+    static func accessibilityFields(in description: String, person: String) -> [String]? {
+        let text = description.precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = person.precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty,
+            let prefix = text.range(of: name, options: [.anchored, .caseInsensitive])
         else { return nil }
-        let tabs = people.bounds.union(devices.bounds).union(items.bounds)
-        let right = min(tabs.maxX + 40, 380)
-        let sidebar = lines.filter {
-            $0.bounds.minX >= 35 && $0.bounds.maxX < right && $0.bounds.minY > tabs.maxY + 6
+        let remainder = text[prefix.upperBound...].drop(while: { $0.isWhitespace && !$0.isNewline })
+        func isSeparator(_ character: Character) -> Bool {
+            ",•·".contains(character) || character.isNewline
         }
-        let matches = sidebar.filter { normalizedName($0.text) == normalizedName(person) }
-        guard matches.count == 1, let name = matches.first, name.confidence >= 0.8 else { return nil }
-        func nextLine(after line: Line) -> Line? {
-            let candidates = sidebar.filter {
-                abs($0.bounds.minX - name.bounds.minX) <= 6
-                    && $0.bounds.minY >= line.bounds.maxY - 2
-                    && $0.bounds.minY <= line.bounds.maxY + 9
-            }
-            guard candidates.count == 1, let candidate = candidates.first, candidate.confidence >= 0.8 else {
-                return nil
-            }
-            return candidate
+        guard let separator = remainder.first, isSeparator(separator) else {
+            // A name-only row still counts when checking uniqueness.
+            return remainder.isEmpty ? [] : nil
         }
-        guard let detail = nextLine(after: name) else { return nil }
-        if let result = result(for: detail.text) {
-            return Match(name: name, detail: detail, tabs: tabs, result: result)
-        }
-
-        // In the selected People row, Find My displays Nearby, the precise
-        // place, and the freshness as separate lines. Return only the badge.
-        guard detail.text == "Nearby", let address = nextLine(after: detail),
-            !address.text.isEmpty, let age = nextLine(after: address),
-            let result = result(place: "Nearby", age: age.text)
-        else { return nil }
-        return Match(name: name, detail: age, tabs: tabs, result: result)
+        return remainder.split(whereSeparator: isSeparator)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
-    private static func result(for text: String) -> [String: String]? {
-        switch text.trimmingCharacters(in: .whitespaces).lowercased() {
-        case "paused":
-            return ["status": "paused"]
-        case "no location found", "location not available":
+    static func accessibilityResult(fields: [String]) -> [String: String]? {
+        let lower = fields.map { $0.lowercased() }
+        if lower.contains("paused") { return ["status": "paused"] }
+        if lower.contains("no location found") || lower.contains("location not available") {
             return ["status": "unavailable"]
-        default:
-            break
         }
-        let fields = text.split(omittingEmptySubsequences: false) { $0 == "•" || $0 == "·" }
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-        guard fields.count == 2, !fields[0].isEmpty else { return nil }
-        return result(place: fields[0], age: fields[1])
+        let ages = fields.filter(isFreshness)
+        guard ages.count == 1, let age = ages.first else { return nil }
+        // The compact People row may put distance before the location.
+        // Skip a standalone distance only, never an address-like prefix.
+        let location = fields.drop(while: isDistance)
+        let place: String
+        if let label = location.first, coarseLabels.contains(label) {
+            place = label
+        } else if location.count >= 3,
+            let first = location.first, let second = location.dropFirst().first,
+            !isFreshness(first), !isFreshness(second)
+        {
+            place = "\(first), \(second)"
+        } else {
+            place = ""
+        }
+        return result(place: place, age: age)
+    }
+
+    static func accessibilityResult(descriptions: [String], person: String) -> [String: String]? {
+        let matches = descriptions.compactMap { accessibilityFields(in: $0, person: person) }
+        guard matches.count == 1, let fields = matches.first else { return nil }
+        return accessibilityResult(fields: fields)
+    }
+
+    static func isValidAccessibilityResult(_ value: [String: String]) -> Bool {
+        switch value["status"] {
+        case "paused", "unavailable":
+            return value.count == 1
+        case "reported", "place_withheld":
+            guard let age = value["lastSeen"], isFreshness(age) else { return false }
+            return result(place: value["place"] ?? "", age: age) == value
+        default:
+            return false
+        }
     }
 
     private static func result(place: String, age: String) -> [String: String]? {
@@ -151,17 +91,25 @@ enum FindMyPeopleRows {
         if age == "Paused" {
             return ["status": "paused"]
         }
-        let agePattern =
-            #"\A[0-9]{1,4} (?:sec\.?|secs\.?|seconds?|min\.?|mins\.?|minutes?|hr\.?|hrs\.?|hours?|days?|weeks?) ago\z"#
-        guard
-            ["Now", "Live"].contains(age)
-                || age.range(of: agePattern, options: .regularExpression) != nil
-        else { return nil }
+        guard isFreshness(age) else { return nil }
 
         if coarseLabels.contains(place) || isCityAndRegion(place) {
             return ["status": "reported", "place": place, "lastSeen": age]
         }
         return ["status": "place_withheld", "lastSeen": age]
+    }
+
+    private static func isFreshness(_ age: String) -> Bool {
+        let pattern =
+            #"\A[0-9]{1,4} (?:sec\.?|secs\.?|seconds?|min\.?|mins\.?|minutes?|hr\.?|hrs\.?|hours?|days?|weeks?) ago\z"#
+        return ["Now", "Live"].contains(age) || age.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func isDistance(_ value: String) -> Bool {
+        value.range(
+            of: #"\A[0-9]+(?:\.[0-9]+)?\s+(?:mi|km|m|ft|yd)\.?\z"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     private static func isCityAndRegion(_ place: String) -> Bool {

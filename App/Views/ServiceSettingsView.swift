@@ -209,7 +209,7 @@ private struct FindMyPeopleSettings: View {
             TextField("Exact Find My name", text: $person)
         } footer: {
             Text(
-                "Open Find My on People with the entire row visible. Review the local preview before sharing. iMCP returns a coarse place and the displayed age when available."
+                "Grant Accessibility to the bundled helper in General, then open Find My on People with the approved row visible. Review the local preview before sharing."
             )
         }
     }
