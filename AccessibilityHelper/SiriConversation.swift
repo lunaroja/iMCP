@@ -50,15 +50,13 @@ private final class SiriConversation {
             throw AccessibilityLink.SiriFailure.tooLong
         }
 
-        let previousRow: AXUIElement?
         if let lastTurn {
             guard let window = window(), isCurrentConversation(window), latestTurn(in: window) == lastTurn,
                 let field = find(window, "promptViewTextField"),
                 attribute(field, "AXValue") as? String == ""
             else { throw AccessibilityLink.SiriFailure.changed }
-            previousRow = nil
         } else {
-            previousRow = try startConversation()
+            try startConversation()
         }
 
         guard let window = window(), let field = find(window, "promptViewTextField"),
@@ -73,8 +71,8 @@ private final class SiriConversation {
             AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, prompt as CFString) == .success,
             attribute(field, "AXValue") as? String == prompt,
             let currentWindow = self.window(), CFEqual(window, currentWindow),
-            lastTurn == nil || isCurrentConversation(currentWindow)
-        else { throw AccessibilityLink.SiriFailure.unverified }
+            lastTurn == nil ? find(currentWindow, "transcriptScrollView") == nil : isCurrentConversation(currentWindow)
+        else { throw AccessibilityLink.SiriFailure.notSubmitted }
 
         if let send = find(currentWindow, "sendButton") ?? find(currentWindow, "promptViewSendButton") {
             guard AXUIElementPerformAction(send, kAXPressAction as CFString) == .success else {
@@ -84,12 +82,13 @@ private final class SiriConversation {
             guard let focused = focusedElement(in: target), CFEqual(focused, field),
                 let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
                 let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)
-            else { throw AccessibilityLink.SiriFailure.unverified }
+            else { throw AccessibilityLink.SiriFailure.notSubmitted }
             down.postToPid(processID)
             up.postToPid(processID)
         }
 
         var candidate: Turn?
+        var candidateRow: AXUIElement?
         var candidateSince = ContinuousClock.now
         var leftConversation = false
         let completed = wait(seconds: 24) {
@@ -105,46 +104,47 @@ private final class SiriConversation {
                 leftConversation = true
                 return nil
             }
-            if let previousRow, CFEqual(row, previousRow) { return nil }
-            conversationRow = row
-
             guard let field = find(window, "promptViewTextField"),
                 attribute(field, "AXValue") as? String == "",
                 let turn = latestTurn(in: window), turn.prompt == prompt, !turn.reply.isEmpty,
                 lastTurn.map({ !CFEqual(turn.response, $0.response) }) ?? true,
-                isCurrentConversation(window)
+                let currentRow = selectedRow(in: window), CFEqual(row, currentRow)
             else {
                 candidate = nil
                 return nil
             }
-            if candidate != turn {
+            // A blank chat can retain the old sidebar selection until Siri sends
+            // the prompt. Bind the first turn only after its transcript and row
+            // are both stable. Follow-ups must keep the row bound by that turn.
+            if candidate != turn || candidateRow.map({ !CFEqual($0, row) }) != false {
                 candidate = turn
+                candidateRow = row
                 candidateSince = .now
             }
-            return candidateSince.duration(to: .now) >= .seconds(2) ? turn : nil
+            guard candidateSince.duration(to: .now) >= .seconds(2) else { return nil }
+            conversationRow = row
+            return turn
         }
         guard let completed, AXIsProcessTrusted() else { throw AccessibilityLink.SiriFailure.unverified }
         guard completed.reply.utf8.count <= AccessibilityLink.maximumSiriReplyBytes else {
-            throw AccessibilityLink.SiriFailure.tooLong
+            throw AccessibilityLink.SiriFailure.replyTooLong
         }
         lastTurn = completed
         return completed.reply
     }
 
-    private func startConversation() throws -> AXUIElement? {
+    private func startConversation() throws {
         let workspace = NSWorkspace.shared
-        if NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleIdentifier).isEmpty,
-            let url = workspace.urlForApplication(withBundleIdentifier: Self.bundleIdentifier)
-        {
-            // The helper's request handler runs on the main thread. Launching via
-            // NSWorkspace.open returns before Siri creates its window.
-            _ = workspace.open(url)
+        let bundle = Self.bundleIdentifier
+        // Opening the app also sends Reopen when Siri is running with no window.
+        if NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty {
+            if let url = workspace.urlForApplication(withBundleIdentifier: bundle) { _ = workspace.open(url) }
         }
         guard
             let app = wait(
                 seconds: 4,
                 {
-                    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleIdentifier)
+                    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
                     return apps.count == 1 ? apps.first : nil
                 }
             )
@@ -154,14 +154,26 @@ private final class SiriConversation {
         let target = AXUIElementCreateApplication(app.processIdentifier)
         self.target = target
         AXUIElementSetMessagingTimeout(target, 1)
-        guard let window = wait(seconds: 4, { self.window() }),
-            let field = find(window, "promptViewTextField"),
-            attribute(field, "AXValue") as? String == ""
+        if (attribute(target, "AXWindows") as? [AXUIElement])?.isEmpty == true,
+            let url = app.bundleURL
+        {
+            _ = workspace.open(url)
+        }
+        guard
+            let window = wait(
+                seconds: 6,
+                {
+                    guard let current = self.window(), find(current, "promptViewTextField") != nil else {
+                        return nil as AXUIElement?
+                    }
+                    return current
+                }
+            )
         else { throw AccessibilityLink.SiriFailure.window }
+        guard let field = find(window, "promptViewTextField"), attribute(field, "AXValue") as? String == ""
+        else { throw AccessibilityLink.SiriFailure.changed }
 
-        // An already blank chat has no selected history row.
-        let previousRow = selectedRow(in: window)
-        if find(window, "transcriptScrollView") != nil || previousRow != nil {
+        if find(window, "transcriptScrollView") != nil {
             guard let new = find(window, "newChatButton"),
                 AXUIElementPerformAction(new, kAXPressAction as CFString) == .success,
                 wait(
@@ -178,7 +190,6 @@ private final class SiriConversation {
             else { throw AccessibilityLink.SiriFailure.window }
         }
         conversationWindow = window
-        return previousRow
     }
 
     private func window() -> AXUIElement? {

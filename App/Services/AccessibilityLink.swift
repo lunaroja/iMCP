@@ -36,15 +36,17 @@ enum AccessibilityLink {
     }
 
     enum SiriFailure: String, Codable, LocalizedError {
-        case window, changed, unverified, tooLong, permission
+        case window, changed, notSubmitted, unverified, tooLong, replyTooLong, permission
 
         var errorDescription: String? {
             switch self {
             case .window: "Open a single Siri chat window in an unlocked macOS session."
             case .changed: "The Siri conversation or draft changed. No follow-up was sent."
+            case .notSubmitted: "iMCP could not prepare or focus the Siri composer. No prompt was submitted."
             case .unverified:
                 "iMCP could not verify Siri’s reply. Check Siri for the result or a confirmation before sending another prompt."
-            case .tooLong: "The Siri prompt or reply exceeds the service text limit."
+            case .tooLong: "The Siri prompt exceeds the service text limit."
+            case .replyTooLong: "Siri answered, but its reply exceeds the text limit. Read the result in Siri."
             case .permission: AccessibilityLink.Error.permission.errorDescription
             }
         }
