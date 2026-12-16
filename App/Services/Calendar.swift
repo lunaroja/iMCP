@@ -8,7 +8,10 @@ import Ontology
 private let log = Logger.service("calendar")
 
 final class CalendarService: Service {
-    private let eventStore = EKEventStore()
+    /// The event store, created the first time that a tool or Settings uses it,
+    /// so that creating the service to list its tools doesn't call EventKit.
+    private var eventStore: EKEventStore { Self.eventStore }
+    private static let eventStore = EKEventStore()
 
     /// The calendars the person using iMCP has chosen to share.
     /// Every tool gets its calendars from here
@@ -108,6 +111,8 @@ final class CalendarService: Service {
                 openWorldHint: false
             )
         ) { arguments in
+            let filters = try FetchFilters(arguments)
+
             guard try await self.eventStore.requestFullAccessToEvents() else {
                 log.error("Calendar access not authorized")
                 throw NSError(
@@ -119,11 +124,9 @@ final class CalendarService: Service {
 
             // Filter calendars based on provided names
             var calendars = self.sharedCalendars()
-            if case .array(let calendarNames) = arguments["calendars"],
-                !calendarNames.isEmpty
-            {
+            if !filters.calendars.isEmpty {
                 calendars = try self.calendarSelectionStore.selection.resolve(
-                    names: calendarNames.compactMap { $0.stringValue },
+                    names: filters.calendars,
                     in: self.eventStore.calendars(for: .event)
                 )
             }
@@ -138,34 +141,16 @@ final class CalendarService: Service {
             var startIsDateOnly = false
             var endIsDateOnly = false
 
-            if case .string(let start) = arguments["start"] {
-                guard
-                    let parsedStart = ISO8601DateFormatter.parsedLenientISO8601Date(
-                        fromISO8601String: start
-                    )
-                else {
-                    throw NSError(
-                        domain: "CalendarError",
-                        code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Invalid start date format. Expected ISO 8601 format."
-                        ]
-                    )
-                }
+            if let start = filters.start {
                 hasStart = true
-                startDate = parsedStart.date
-                startIsDateOnly = parsedStart.isDateOnly
+                startDate = start.date
+                startIsDateOnly = start.isDateOnly
             }
 
-            if case .string(let end) = arguments["end"],
-                let parsedEnd = ISO8601DateFormatter.parsedLenientISO8601Date(
-                    fromISO8601String: end
-                )
-            {
+            if let end = filters.end {
                 hasEnd = true
-                endDate = parsedEnd.date
-                endIsDateOnly = parsedEnd.isDateOnly
+                endDate = end.date
+                endIsDateOnly = end.isDateOnly
             }
 
             if !hasStart, endIsDateOnly {
@@ -203,36 +188,32 @@ final class CalendarService: Service {
                 .filter { allowed.contains($0.calendar.calendarIdentifier) }
 
             // Apply additional filters
-            if case .bool(let includeAllDay) = arguments["includeAllDay"],
-                !includeAllDay
-            {
+            if !filters.includeAllDay {
                 events = events.filter { !$0.isAllDay }
             }
 
-            if case .string(let searchText) = arguments["query"],
-                !searchText.isEmpty
-            {
+            if let searchText = filters.query, !searchText.isEmpty {
                 events = events.filter {
                     ($0.title?.localizedCaseInsensitiveContains(searchText) == true)
                         || ($0.location?.localizedCaseInsensitiveContains(searchText) == true)
                 }
             }
 
-            if case .string(let status) = arguments["status"] {
+            if let status = filters.status {
                 let statusValue = EKEventStatus(status)
                 events = events.filter { $0.status == statusValue }
             }
 
-            if case .string(let availability) = arguments["availability"] {
+            if let availability = filters.availability {
                 let availabilityValue = EKEventAvailability(availability)
                 events = events.filter { $0.availability == availabilityValue }
             }
 
-            if case .bool(let hasAlarms) = arguments["hasAlarms"] {
+            if let hasAlarms = filters.hasAlarms {
                 events = events.filter { ($0.hasAlarms) == hasAlarms }
             }
 
-            if case .bool(let isRecurring) = arguments["isRecurring"] {
+            if let isRecurring = filters.isRecurring {
                 events = events.filter { ($0.hasRecurrenceRules) == isRecurring }
             }
 
@@ -1562,16 +1543,18 @@ final class CalendarService: Service {
     /// The accounts are in Finder order of name,
     /// and the calendars in each account are in Finder order of title,
     /// then in order of identifier.
-    func calendarsBySource() -> [(source: String, calendars: [EKCalendar])] {
+    func calendarsBySource() -> [CalendarAccount] {
         Dictionary(grouping: eventStore.calendars(for: .event), by: { $0.source.title })
             .map { source, calendars in
-                (
-                    source: source,
-                    calendars: calendars.sorted(byLocalizedName: \.title, tieBreaker: \.calendarIdentifier)
+                CalendarAccount(
+                    name: source,
+                    calendars: calendars.sorted(byLocalizedName: \.title, tieBreaker: \.calendarIdentifier).map {
+                        CalendarAccount.Calendar(id: $0.calendarIdentifier, title: $0.title, color: $0.cgColor)
+                    }
                 )
             }
             // The accounts are grouped by name, so no two have the same name.
-            .sorted(byLocalizedName: { $0.source }, tieBreaker: { $0.source })
+            .sorted(byLocalizedName: \.name, tieBreaker: \.name)
     }
 
     /// Resolves the exact occurrence of a recurring event at a start date. Detached
@@ -1605,7 +1588,53 @@ final class CalendarService: Service {
     }
 }
 
+extension CalendarService {
+    /// The arguments of `events_fetch`.
+    struct FetchFilters {
+        let start: (date: Date, isDateOnly: Bool)?
+        let end: (date: Date, isDateOnly: Bool)?
+        /// The names of the calendars to fetch from, or an empty array for every shared calendar.
+        let calendars: [String]
+        let query: String?
+        let includeAllDay: Bool
+        let status: String?
+        let availability: String?
+        let hasAlarms: Bool?
+        let isRecurring: Bool?
+
+        init(_ arguments: [String: Value]) throws {
+            start = try arguments.date("start")
+            end = try arguments.date("end")
+            calendars = try arguments.strings("calendars") ?? []
+            query = try arguments.string("query")
+            includeAllDay = try arguments.bool("includeAllDay") ?? true
+            status = try arguments.string("status")
+            availability = try arguments.string("availability")
+            hasAlarms = try arguments.bool("hasAlarms")
+            isRecurring = try arguments.bool("isRecurring")
+        }
+    }
+}
+
 extension EKCalendar: CalendarSelectable {
     var selectionIdentifier: String { calendarIdentifier }
     var selectionTitle: String { title }
+}
+
+/// An account and its event calendars, as the Calendar pane in Settings lists them.
+struct CalendarAccount {
+    struct Calendar: CalendarSelectable {
+        /// The calendar's identifier, which ``CalendarSelection`` keeps.
+        let id: String
+        let title: String
+        /// The calendar's color; a new calendar can have none.
+        let color: CGColor?
+
+        var selectionIdentifier: String { id }
+        var selectionTitle: String { title }
+    }
+
+    /// The account's name, such as "iCloud".
+    let name: String
+    let calendars: [Calendar]
 }
