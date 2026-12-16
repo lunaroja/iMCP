@@ -351,7 +351,7 @@ enum FilesTools {
             Tool(
                 name: "files_write",
                 description:
-                    "Write a text file, up to \(FilesLimits.maximumWriteBytes) bytes, in UTF-8. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true; a replaced file doesn't go to the Trash. Allowed only while \(settingName) is on.",
+                    "Write a text file, up to \(FilesLimits.maximumWriteBytes) bytes, in UTF-8. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true. The previous file goes to the Trash (replacedItemInTrash), or stays in the same shared folder if Trash is unavailable (replacedItemKeptAt). Allowed only while \(settingName) is on.",
                 inputSchema: .object(
                     properties: [
                         "path": .string(description: pathDescription),

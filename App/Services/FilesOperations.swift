@@ -435,18 +435,21 @@ enum FilesOperations {
 
     /// Writes a file that is new, or that is unchanged since the client read it.
     ///
-    /// An existing file is replaced only if the client says what it read (`precondition`)
-    /// or that it doesn't mind losing the content (`overwrite`).
-    /// A file that is replaced doesn't reach the Trash, so the default is to refuse.
+    /// An existing file is replaced only with a matching precondition or explicit overwrite.
+    /// The previous file is kept in the Trash or alongside the new file.
     ///
     /// The folder that holds the file is opened without following links,
-    /// a new file is created exclusively, and an existing one is replaced by renaming a new file over it,
+    /// a new file is created exclusively, and an existing one is replaced by an atomic swap,
     /// so a link put in the path after it was checked is never written through.
     static func write(
         _ file: FilesAccess.Resolved,
         content: String,
         overwrite: Bool,
-        precondition: Precondition
+        precondition: Precondition,
+        beforeReplace: () -> Void = {},
+        moveReplacedToTrash: (String, FilesDirectory, String, stat) throws -> URL = { name, parent, path, expected in
+            try FilesOperations.trashEntry(name, in: parent, displayPath: path, expecting: expected)
+        }
     ) throws -> Value {
         guard !file.isRoot, let name = file.canonicalComponents.last else {
             throw FilesError.notAFile(file.displayPath)
@@ -460,6 +463,7 @@ enum FilesOperations {
         let parent = try FilesDirectory.openParent(of: file)
 
         let existing = try parent.status(of: name, displayPath: file.displayPath)
+        var recovery: [String: Value] = [:]
         if let existing {
             if existing.isSymbolicLink { throw FilesError.changedWhileWorking(file.displayPath) }
             guard existing.isRegularFile else { throw FilesError.notAFile(file.displayPath) }
@@ -492,10 +496,8 @@ enum FilesOperations {
             )
             // Close the descriptor on every path out, including a write that
             // throws halfway through.
-            var outputIsOpen = true
-            defer {
-                if outputIsOpen { close(output) }
-            }
+            defer { close(output) }
+            var replacement = Darwin.stat()
             do {
                 try writeAll(data, to: output, displayPath: file.displayPath)
                 // Carry over the extended attributes (Finder tags among them), the ACL, and the mode.
@@ -503,17 +505,26 @@ enum FilesOperations {
                 guard fcopyfile(reading, output, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_ACL)) == 0 else {
                     throw FilesError.posix(errno, file.displayPath)
                 }
-                fchmod(output, info.st_mode & 0o7777)
-                fsync(output)
-                close(output)
-                outputIsOpen = false
-                guard renameat(parent.fd, temporary, parent.fd, diskName) == 0 else {
+                guard fchmod(output, info.st_mode & 0o7777) == 0, fsync(output) == 0,
+                    fstat(output, &replacement) == 0
+                else {
                     throw FilesError.posix(errno, file.displayPath)
                 }
             } catch {
                 unlinkat(parent.fd, temporary, 0)
                 throw error
             }
+            beforeReplace()
+            recovery = try replace(
+                diskName,
+                with: temporary,
+                in: parent,
+                checked: info,
+                replacement: replacement,
+                precondition: precondition,
+                displayPath: file.displayPath,
+                moveToTrash: moveReplacedToTrash
+            )
         } else {
             guard precondition.isEmpty else {
                 throw FilesError.changedSinceRead(
@@ -542,12 +553,90 @@ enum FilesOperations {
         return try changeResult(
             file,
             in: parent,
-            extra: [
+            extra: recovery.merging([
                 "created": .bool(existing == nil),
                 "bytesWritten": .int(data.count),
                 "sha256": .string(FilesHash.sha256(of: data)),
-            ]
+            ]) { _, value in value }
         )
+    }
+
+    /// iMCP+ uses a swap so the item displaced by an overwrite is still available for verification and recovery.
+    private static func replace(
+        _ name: String,
+        with temporary: String,
+        in parent: FilesDirectory,
+        checked: stat,
+        replacement: stat,
+        precondition: Precondition,
+        displayPath: String,
+        moveToTrash: (String, FilesDirectory, String, stat) throws -> URL
+    ) throws -> [String: Value] {
+        func matches(_ entry: String, _ expected: stat) -> Bool {
+            guard let current = try? parent.status(of: entry, displayPath: displayPath) else { return false }
+            return current.st_dev == expected.st_dev && current.st_ino == expected.st_ino
+        }
+        func discardReplacement() {
+            if matches(temporary, replacement) { unlinkat(parent.fd, temporary, 0) }
+        }
+        let changed = FilesError.changedSinceRead(
+            "\"\(displayPath)\" changed while iMCP prepared the replacement. Read it again before writing."
+        )
+        guard matches(temporary, replacement), matches(name, checked) else {
+            discardReplacement()
+            throw changed
+        }
+        guard renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0 else {
+            let code = errno
+            discardReplacement()
+            throw FilesError.posix(code, displayPath)
+        }
+
+        let stillMatches: Bool
+        do {
+            let old = try parent.openFile(temporary, flags: O_RDONLY, displayPath: displayPath)
+            defer { close(old) }
+            var displaced = Darwin.stat()
+            guard fstat(old, &displaced) == 0, displaced.st_dev == checked.st_dev,
+                displaced.st_ino == checked.st_ino
+            else { throw changed }
+            try check(
+                precondition,
+                displayPath: displayPath,
+                modified: displaced.modified,
+                hash: { try FilesHash.sha256(descriptor: old, size: Int(displaced.st_size)) }
+            )
+            stillMatches = true
+        } catch {
+            stillMatches = false
+        }
+        let folder = (displayPath as NSString).deletingLastPathComponent
+        guard stillMatches else {
+            guard matches(name, replacement),
+                renameatx_np(parent.fd, temporary, parent.fd, name, UInt32(RENAME_SWAP)) == 0
+            else {
+                throw FilesError.changedSinceRead(
+                    "\"\(displayPath)\" changed during replacement and could not be restored automatically. Check \"\(folder)/\(temporary)\" for the displaced item."
+                )
+            }
+            discardReplacement()
+            throw changed
+        }
+
+        let recoveryName = "iMCP Replaced \(UUID().uuidString)"
+        let savedName =
+            renameatx_np(parent.fd, temporary, parent.fd, recoveryName, UInt32(RENAME_EXCL)) == 0
+            ? recoveryName : temporary
+        let savedPath = folder + "/" + savedName
+        do {
+            let trash = try moveToTrash(savedName, parent, savedPath, checked)
+            return ["replacedItemInTrash": .string(trash.path)]
+        } catch {
+            if matches(savedName, checked) {
+                return ["replacedItemKeptAt": .string(savedPath)]
+            }
+            return ["replacedItemNote": "The previous file moved, but its recovery location could not be verified."]
+        }
     }
 
     /// Throws unless the file is as the precondition says it was.
@@ -857,28 +946,49 @@ enum FilesOperations {
             throw FilesError.invalidPath("a shared folder can't be trashed: remove it in iMCP's Files settings")
         }
         let parent = try FilesDirectory.openParent(of: item)
-        guard let found = try parent.status(of: name, displayPath: item.displayPath) else {
-            throw FilesError.notFound(item.displayPath)
+        _ = try trashEntry(
+            name,
+            in: parent,
+            displayPath: item.displayPath,
+            beforeMove: beforeMove,
+            afterCheck: afterCheck
+        )
+        return ["path": .string(item.displayPath), "trashed": true]
+    }
+
+    private static func trashEntry(
+        _ name: String,
+        in parent: FilesDirectory,
+        displayPath: String,
+        expecting expected: stat? = nil,
+        beforeMove: () -> Void = {},
+        afterCheck: () -> Void = {}
+    ) throws -> URL {
+        guard let found = try parent.status(of: name, displayPath: displayPath) else {
+            throw FilesError.notFound(displayPath)
+        }
+        if let expected, found.st_dev != expected.st_dev || found.st_ino != expected.st_ino {
+            throw FilesError.changedWhileWorking(displayPath)
         }
         // O_EVTONLY needs no read permission, and O_SYMLINK pins a link itself and not what it points to.
         let pin = openat(parent.fd, name, O_EVTONLY | O_SYMLINK | O_CLOEXEC)
-        guard pin >= 0 else { throw FilesError.posix(errno, item.displayPath) }
+        guard pin >= 0 else { throw FilesError.posix(errno, displayPath) }
         defer { close(pin) }
         func isPinned(_ other: stat) -> Bool {
             var pinned = Darwin.stat()
             return fstat(pin, &pinned) == 0 && pinned.st_dev == other.st_dev && pinned.st_ino == other.st_ino
         }
-        guard isPinned(found) else { throw FilesError.changedWhileWorking(item.displayPath) }
+        guard isPinned(found) else { throw FilesError.changedWhileWorking(displayPath) }
         // The client's spelling of a Photos library's name can differ from the file system's.
         var pinnedPath = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-        guard fcntl(pin, F_GETPATH, &pinnedPath) == 0 else { throw FilesError.changedWhileWorking(item.displayPath) }
+        guard fcntl(pin, F_GETPATH, &pinnedPath) == 0 else { throw FilesError.changedWhileWorking(displayPath) }
         guard !FilesAccess.isInsidePhotosLibrary(URL(fileURLWithPath: String(cString: pinnedPath))) else {
-            throw FilesError.photosLibrary(item.displayPath)
+            throw FilesError.photosLibrary(displayPath)
         }
 
         beforeMove()
-        guard let current = try parent.status(of: name, displayPath: item.displayPath), isPinned(current) else {
-            throw FilesError.changedWhileWorking(item.displayPath)
+        guard let current = try parent.status(of: name, displayPath: displayPath), isPinned(current) else {
+            throw FilesError.changedWhileWorking(displayPath)
         }
         afterCheck()
         let url = URL(fileURLWithPath: parent.path).appendingPathComponent(name)
@@ -889,9 +999,10 @@ enum FilesOperations {
         guard fcntl(pin, F_GETPATH, &buffer) == 0 else {
             // The item was moved, but iMCP can't tell where it went. Don't
             // report success: the pinned item may or may not be in the Trash.
-            throw FilesError.trashUnverified(item.displayPath)
+            throw FilesError.trashUnverified(displayPath)
         }
-        let components = URL(fileURLWithPath: String(cString: buffer)).pathComponents
+        let actual = URL(fileURLWithPath: String(cString: buffer))
+        let components = actual.pathComponents
         if !components.contains(where: { $0 == ".Trash" || $0 == ".Trashes" }) {
             // Another item was trashed in its place. Put it back, and leave the pinned one where it is.
             if let trashed = trashed as URL?, !FilesAccess.lexists(url.path) {
@@ -899,14 +1010,14 @@ enum FilesOperations {
                     try FileManager.default.moveItem(at: trashed, to: url)
                 } catch {
                     throw FilesError.trashRestoreFailed(
-                        path: item.displayPath,
+                        path: displayPath,
                         reason: error.localizedDescription
                     )
                 }
             }
-            throw FilesError.changedWhileWorking(item.displayPath)
+            throw FilesError.changedWhileWorking(displayPath)
         }
-        return ["path": .string(item.displayPath), "trashed": true]
+        return actual
     }
 
     // MARK: -

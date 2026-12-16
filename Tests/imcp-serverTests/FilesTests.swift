@@ -380,8 +380,22 @@ final class FilesTests: XCTestCase {
             try access.resolve(path),
             content: content,
             overwrite: overwrite,
-            precondition: precondition
+            precondition: precondition,
+            moveReplacedToTrash: moveToFixtureTrash
         ).objectValue ?? [:]
+    }
+
+    private func moveToFixtureTrash(_ name: String, _ parent: FilesDirectory, _ path: String, _ info: stat) throws
+        -> URL
+    {
+        let folder = temporary.appendingPathComponent(".Trash")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let recovery = folder.appendingPathComponent(name)
+        try FileManager.default.moveItem(
+            at: URL(fileURLWithPath: parent.path).appendingPathComponent(name),
+            to: recovery
+        )
+        return recovery
     }
 
     func testWriteCreatesAFileAndRefusesToReplaceOneByDefault() throws {
@@ -396,6 +410,97 @@ final class FilesTests: XCTestCase {
         let replaced = try writeFile("Shared/new.txt", "two", overwrite: true)
         XCTAssertEqual(replaced["created"], false)
         XCTAssertEqual(try text(at: shared.appendingPathComponent("new.txt")), "two")
+        let recovered = URL(fileURLWithPath: try XCTUnwrap(replaced["replacedItemInTrash"]?.stringValue))
+        XCTAssertEqual(try text(at: recovered), "one")
+    }
+
+    func testOverwriteKeepsTheOldFileInTheSharedFolderWhenTrashFails() throws {
+        let file = try write("original", to: "doc.txt")
+        let result = try FilesOperations.write(
+            try access.resolve("Shared/doc.txt"),
+            content: "updated",
+            overwrite: true,
+            precondition: .init(),
+            moveReplacedToTrash: { _, _, _, _ in throw FilesError.invalidArgument("Trash unavailable in test") }
+        )
+        let recovered = try XCTUnwrap(result.objectValue?["replacedItemKeptAt"]?.stringValue)
+        XCTAssertEqual(try text(at: access.resolve(recovered).url), "original")
+        XCTAssertEqual(try text(at: file), "updated")
+    }
+
+    func testOverwriteLeavesTheOldFileIntactWhenStagingFails() throws {
+        let file = try write("original", to: "doc.txt")
+        let destination = try access.resolve("Shared/doc.txt")
+        XCTAssertEqual(chmod(shared.path, 0o555), 0)
+        defer { chmod(shared.path, 0o755) }
+        XCTAssertThrowsError(
+            try FilesOperations.write(
+                destination,
+                content: "updated",
+                overwrite: true,
+                precondition: .init(),
+                moveReplacedToTrash: moveToFixtureTrash
+            )
+        )
+        XCTAssertEqual(try text(at: file), "original")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), ["doc.txt"])
+    }
+
+    func testOverwriteRefusesAFileSwappedInAfterThePrecondition() throws {
+        let file = try write("original", to: "doc.txt")
+        let moved = shared.appendingPathComponent("moved.txt")
+        var didSwap = false
+        XCTAssertThrowsError(
+            try FilesOperations.write(
+                try access.resolve("Shared/doc.txt"),
+                content: "updated",
+                overwrite: true,
+                precondition: .init(),
+                beforeReplace: {
+                    do {
+                        try FileManager.default.moveItem(at: file, to: moved)
+                        _ = try self.write("other file", to: "doc.txt")
+                        didSwap = true
+                    } catch {
+                        XCTFail("Could not swap the fixture: \(error)")
+                    }
+                },
+                moveReplacedToTrash: moveToFixtureTrash
+            )
+        ) {
+            guard case .changedSinceRead = $0 as? FilesError else { return XCTFail("\($0)") }
+        }
+        XCTAssertTrue(didSwap)
+        XCTAssertEqual(try text(at: file), "other file")
+        XCTAssertEqual(try text(at: moved), "original")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: shared.path)), ["doc.txt", "moved.txt"])
+    }
+
+    func testOverwriteRollsBackAnInPlaceEditThatInvalidatesTheHash() throws {
+        let file = try write("original", to: "doc.txt")
+        let expected = try FilesHash.sha256(of: file)
+        XCTAssertThrowsError(
+            try FilesOperations.write(
+                try access.resolve("Shared/doc.txt"),
+                content: "updated",
+                overwrite: false,
+                precondition: .init(sha256: expected),
+                beforeReplace: {
+                    do {
+                        let handle = try FileHandle(forWritingTo: file)
+                        defer { try? handle.close() }
+                        try handle.write(contentsOf: Data("modified".utf8))
+                    } catch {
+                        XCTFail("Could not edit the fixture: \(error)")
+                    }
+                },
+                moveReplacedToTrash: moveToFixtureTrash
+            )
+        ) {
+            guard case .changedSinceRead = $0 as? FilesError else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(try text(at: file), "modified")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shared.path), ["doc.txt"])
     }
 
     func testWriteChecksTheModifiedDate() throws {
@@ -772,10 +877,18 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(try self.text(at: shared.appendingPathComponent("notes/a.txt")), text)
         let stat = try await call("files_stat", ["path": "Shared/notes/a.txt", "includeHash": true])
         let hash = try XCTUnwrap(stat["sha256"]?.stringValue)
-        _ = try await call(
+        let overwritten = try await call(
             "files_write",
             ["path": "Shared/notes/a.txt", "content": "Replaced.\n", "expectedSha256": .string(hash)]
         )
+        if let trashPath = overwritten["replacedItemInTrash"]?.stringValue {
+            let fixture = URL(fileURLWithPath: trashPath)
+            XCTAssertEqual(try self.text(at: fixture), text)
+            try FileManager.default.removeItem(at: fixture)
+        } else {
+            let fixture = try XCTUnwrap(overwritten["replacedItemKeptAt"]?.stringValue)
+            XCTAssertEqual(try self.text(at: self.access.resolve(fixture).url), text)
+        }
         XCTAssertEqual(try self.text(at: shared.appendingPathComponent("notes/a.txt")), "Replaced.\n")
 
         // Append keeps what is there.
@@ -1180,7 +1293,8 @@ final class FilesTests: XCTestCase {
             try access.resolve("Shared/mixed case.TXT"),
             content: "new",
             overwrite: true,
-            precondition: .init()
+            precondition: .init(),
+            moveReplacedToTrash: moveToFixtureTrash
         )
 
         let names = try FileManager.default.contentsOfDirectory(atPath: shared.path)

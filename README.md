@@ -1080,7 +1080,8 @@ is refused and not written through.
   only if you pass the `expectedModified` or `expectedSha256`
   that `files_stat` or `files_read` returned and the file still matches,
   or pass `overwrite`.
-  A replaced file doesn't go to the Trash, so the default is to refuse.
+  On replacement, the previous file goes to the Trash. If the Trash is unavailable,
+  iMCP keeps it beside the new file. The result reports the recovery location.
 - `files_append` adds text to the end of a file.
 - `files_mkdir` creates a folder, and the folders above it.
 - `files_move` moves or renames a file or folder
