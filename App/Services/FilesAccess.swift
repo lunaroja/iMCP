@@ -327,7 +327,7 @@ final class FilesDirectory {
     }
 
     /// The names of the entries of the folder, read through the descriptor.
-    func entryNames(displayPath: String) throws -> [String] {
+    func entryNames(displayPath: String, maximum: Int? = nil) throws -> [String] {
         let copy = dup(fd)
         guard copy >= 0, let directory = fdopendir(copy) else {
             let code = errno
@@ -336,13 +336,23 @@ final class FilesDirectory {
         }
         defer { closedir(directory) }
         var names: [String] = []
-        while var entry = readdir(directory)?.pointee {
+        while true {
+            errno = 0
+            guard var entry = readdir(directory)?.pointee else {
+                let code = errno
+                guard code == 0 else { throw FilesError.posix(code, displayPath) }
+                return names
+            }
             let name = withUnsafePointer(to: &entry.d_name) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
             }
-            if name != ".", name != ".." { names.append(name) }
+            if name != ".", name != ".." {
+                if let maximum, names.count >= maximum {
+                    throw FilesError.tooLarge("\"\(displayPath)\" contains more entries than this copy can process.")
+                }
+                names.append(name)
+            }
         }
-        return names
     }
 
     /// Where the item `name` is on disk, as the file system spells it, without following a link.
@@ -396,6 +406,8 @@ extension stat {
 // MARK: - Limits
 
 enum FilesLimits {
+    static let maximumCopyEntries = 10_000
+    static let maximumCopyDepth = 64
     /// The most that one read returns unless the client asks for less.
     static let defaultReadBytes = 262_144
     static let maximumReadBytes = 1_048_576

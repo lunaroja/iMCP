@@ -31,7 +31,7 @@ protocol FilesRootProviding: Sendable {
 enum FilesTools {
     static let readToolNames: Set<String> = ["files_roots", "files_list", "files_stat", "files_read", "files_search"]
     static let writeToolNames: Set<String> = [
-        "files_write", "files_append", "files_mkdir", "files_move", "files_trash",
+        "files_write", "files_append", "files_mkdir", "files_move", "files_copy", "files_trash",
     ]
 
     /// Throws unless `isEnabled`, so that a tool changes nothing while "Allow tools that make changes" is off.
@@ -103,7 +103,12 @@ enum FilesTools {
         _ provider: any FilesRootProviding,
         _ body: @escaping @Sendable (FilesAccess) throws -> T
     ) async throws -> T {
-        try await Task.detached { try provider.withAccess(body) }.value
+        let work = Task.detached { try provider.withAccess(body) }
+        return try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 
     // MARK: - Tools
@@ -474,6 +479,37 @@ enum FilesTools {
                 return try await run(provider) { access in
                     try FilesOperations.move(
                         try access.resolve(from, followingFinalSymlink: false),
+                        to: try access.resolve(to, followingFinalSymlink: false)
+                    )
+                }
+            },
+
+            Tool(
+                name: "files_copy",
+                description:
+                    "Copy a file or folder without returning its contents. Both paths must be in shared folders, the destination's parent must exist, and nothing is overwritten. Folder copies skip symbolic links and special files, and refuse Photos libraries. Allowed only while \(settingName) is on.",
+                inputSchema: .object(
+                    properties: [
+                        "from": .string(description: pathDescription),
+                        "to": .string(description: "The path of the copy, written the same way"),
+                    ],
+                    required: ["from", "to"],
+                    additionalProperties: false
+                ),
+                annotations: .init(
+                    title: "Copy File or Folder",
+                    readOnlyHint: false,
+                    destructiveHint: false,
+                    idempotentHint: false,
+                    openWorldHint: false
+                )
+            ) { arguments in
+                try requireEnabled(isEnabled(), tool: "files_copy")
+                let from = try requiredString("from", in: arguments)
+                let to = try requiredString("to", in: arguments)
+                return try await run(provider) { access in
+                    try FilesOperations.copy(
+                        try access.resolve(from),
                         to: try access.resolve(to, followingFinalSymlink: false)
                     )
                 }

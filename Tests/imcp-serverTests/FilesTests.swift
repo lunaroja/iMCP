@@ -602,6 +602,78 @@ final class FilesTests: XCTestCase {
         XCTAssertEqual(result.objectValue?["matches"]?.arrayValue?.count, 0)
     }
 
+    func testCopyToolUsesTheFilesWriteGateAndRefusesAnExistingDestination() async throws {
+        let source = try write("copy me", to: "source.txt")
+        let inputs: [String: Value] = ["from": "Shared/source.txt", "to": "Shared/copy.txt"]
+        let copyURL = shared.appendingPathComponent("copy.txt")
+        let off = FilesTools.tools(provider: FixedFolders(access: access), isEnabled: { false })
+        let disabled = try XCTUnwrap(off.first { $0.name == "files_copy" })
+        do {
+            _ = try await disabled(inputs)
+            XCTFail("Copy should require Files writes")
+        } catch {
+            XCTAssertEqual(error as? WritesDisabledError, WritesDisabledError(tool: "files_copy"))
+        }
+        XCTAssertFalse(FilesAccess.lexists(copyURL.path))
+        let on = FilesTools.tools(provider: FixedFolders(access: access), isEnabled: { true })
+        let enabled = try XCTUnwrap(on.first { $0.name == "files_copy" })
+        let result = try await enabled(inputs)
+        XCTAssertEqual(result.objectValue?["bytes"], .int(7))
+        XCTAssertEqual(try text(at: source), "copy me")
+        XCTAssertEqual(try text(at: copyURL), "copy me")
+        _ = try write("keep me", to: "copy.txt")
+        do {
+            _ = try await enabled(inputs)
+            XCTFail("Copy should refuse an existing destination")
+        } catch {
+            XCTAssertEqual(error as? FilesError, .alreadyExists("Shared/copy.txt"))
+        }
+        XCTAssertEqual(try text(at: copyURL), "keep me")
+    }
+
+    func testCopyFolderWithoutFollowingLinks() throws {
+        let folder = shared.appendingPathComponent("tree")
+        let nested = folder.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        _ = try write("private fixture", to: "outside.txt", in: sibling)
+        _ = try write("included", to: "nested.txt", in: nested)
+        try link("tree/link", to: sibling.appendingPathComponent("outside.txt"))
+        let result = try FilesOperations.copy(
+            try access.resolve("Shared/tree"),
+            to: try access.resolve("Shared/copied", followingFinalSymlink: false)
+        )
+        XCTAssertEqual(result.objectValue?["files"], .int(1))
+        XCTAssertEqual(result.objectValue?["skippedCount"], .int(1))
+        XCTAssertEqual(try text(at: shared.appendingPathComponent("copied/nested/nested.txt")), "included")
+        XCTAssertFalse(FilesAccess.lexists(shared.appendingPathComponent("copied/link").path))
+        XCTAssertThrowsError(
+            try FilesOperations.copy(
+                try access.resolve("Shared/tree"),
+                to: try access.resolve("Shared/tree/nested/inside", followingFinalSymlink: false)
+            )
+        )
+    }
+
+    func testFailedFolderCopyRemovesStagingAndLeavesOtherItemsAlone() throws {
+        let folder = shared.appendingPathComponent("tree")
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("z.photoslibrary"),
+            withIntermediateDirectories: true
+        )
+        _ = try write("copied before failure", to: "a.txt", in: folder)
+        _ = try write("unrelated", to: "keep.txt")
+        let source = try access.resolve("Shared/tree")
+        let destination = try access.resolve("Shared/copied", followingFinalSymlink: false)
+        XCTAssertThrowsError(try FilesOperations.copy(source, to: destination)) {
+            XCTAssertEqual($0 as? FilesError, .photosLibrary("Shared/tree/z.photoslibrary"))
+        }
+        XCTAssertThrowsError(try FilesOperations.copy(source, to: destination, maximumEntries: 1)) {
+            guard case .tooLarge = $0 as? FilesError else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: shared.path)), ["tree", "keep.txt"])
+        XCTAssertEqual(try text(at: shared.appendingPathComponent("keep.txt")), "unrelated")
+    }
+
     // MARK: - The setting
 
     private struct FixedFolders: FilesRootProviding {

@@ -1085,6 +1085,10 @@ is refused and not written through.
 - `files_mkdir` creates a folder, and the folders above it.
 - `files_move` moves or renames a file or folder
   between shared folders, and never replaces one that is there.
+- `files_copy` duplicates a file or folder between shared folders without sending
+  its contents to the client. It refuses existing destinations and Photos libraries.
+  Folder copies skip symbolic links and other special items, report how many were
+  skipped, and are limited to 10,000 items and 64 levels of nesting.
 - `files_trash` moves a file or folder to the Trash.
   iMCP never deletes anything for good.
 

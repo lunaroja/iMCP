@@ -671,6 +671,171 @@ enum FilesOperations {
         ]
     }
 
+    /// Copies through pinned directory descriptors and publishes the finished item with an exclusive rename.
+    /// Based on iMCP+'s files_copy; staging keeps incomplete copies out of the final destination.
+    static func copy(
+        _ source: FilesAccess.Resolved,
+        to destination: FilesAccess.Resolved,
+        maximumEntries: Int = FilesLimits.maximumCopyEntries
+    ) throws -> Value {
+        guard !source.isRoot, let sourceName = source.canonicalComponents.last else {
+            throw FilesError.invalidPath("copy a file or folder inside a shared root")
+        }
+        guard !destination.isRoot, let destinationName = destination.canonicalComponents.last else {
+            throw FilesError.alreadyExists(destination.displayPath)
+        }
+        let sourceParent = try FilesDirectory.openParent(of: source)
+        let destinationParent = try FilesDirectory.openParent(of: destination)
+        guard let info = try sourceParent.status(of: sourceName, displayPath: source.displayPath) else {
+            throw FilesError.notFound(source.displayPath)
+        }
+        guard try destinationParent.status(of: destinationName, displayPath: destination.displayPath) == nil else {
+            throw FilesError.alreadyExists(destination.displayPath)
+        }
+        let sourcePath = try sourceParent.onDiskPath(of: sourceName, displayPath: source.displayPath)
+        if info.isDirectory {
+            let parentComponents = URL(fileURLWithPath: destinationParent.path).pathComponents
+            let sourceComponents = URL(fileURLWithPath: sourcePath).pathComponents
+            if parentComponents.count >= sourceComponents.count,
+                zip(parentComponents, sourceComponents).allSatisfy({ $0.caseInsensitiveCompare($1) == .orderedSame })
+            {
+                throw FilesError.invalidPath("a folder can't be copied into itself")
+            }
+        }
+        guard !FilesAccess.isInsidePhotosLibrary(URL(fileURLWithPath: sourcePath)) else {
+            throw FilesError.photosLibrary(source.displayPath)
+        }
+        guard info.isDirectory || info.isRegularFile else { throw FilesError.notAFile(source.displayPath) }
+
+        let stagingName = ".imcp-\(UUID().uuidString).copy"
+        guard mkdirat(destinationParent.fd, stagingName, 0o700) == 0 else {
+            throw FilesError.posix(errno, destination.displayPath)
+        }
+        let stage = try destinationParent.child(stagingName, displayPath: destination.displayPath)
+        var identity = Darwin.stat()
+        guard fstat(stage.fd, &identity) == 0 else { throw FilesError.posix(errno, destination.displayPath) }
+        defer {
+            removeCopyContents(in: stage)
+            if let current = try? destinationParent.status(of: stagingName, displayPath: destination.displayPath),
+                current.st_dev == identity.st_dev, current.st_ino == identity.st_ino
+            {
+                unlinkat(destinationParent.fd, stagingName, AT_REMOVEDIR)
+            }
+        }
+        var counts = CopyCounts()
+        try copyEntry(
+            sourceName,
+            in: sourceParent,
+            to: "item",
+            in: stage,
+            displayPath: source.displayPath,
+            maximumEntries: maximumEntries,
+            depth: 0,
+            counts: &counts
+        )
+        try Task.checkCancellation()
+        // Refuse if the approved parent moved while the copy was running.
+        let currentParent = try FilesDirectory.openParent(of: destination)
+        guard let currentStage = try currentParent.status(of: stagingName, displayPath: destination.displayPath),
+            currentStage.st_dev == identity.st_dev, currentStage.st_ino == identity.st_ino
+        else { throw FilesError.changedWhileWorking(destination.displayPath) }
+        guard renameatx_np(stage.fd, "item", currentParent.fd, destinationName, UInt32(RENAME_EXCL)) == 0
+        else { throw FilesError.posix(errno, destination.displayPath) }
+        return [
+            "from": .string(source.displayPath),
+            "to": .string(destination.displayPath),
+            "files": .int(counts.files),
+            "folders": .int(counts.folders),
+            "bytes": .int(counts.bytes),
+            "skippedCount": .int(counts.skipped),
+        ]
+    }
+
+    private struct CopyCounts {
+        var files = 0
+        var folders = 0
+        var bytes = 0
+        var skipped = 0
+        var entries: Int { files + folders + skipped }
+    }
+
+    private static func copyEntry(
+        _ name: String,
+        in source: FilesDirectory,
+        to destinationName: String,
+        in destination: FilesDirectory,
+        displayPath: String,
+        maximumEntries: Int,
+        depth: Int,
+        counts: inout CopyCounts
+    ) throws {
+        try Task.checkCancellation()
+        guard depth <= FilesLimits.maximumCopyDepth, counts.entries < maximumEntries else {
+            throw FilesError.tooLarge("This copy exceeds the file count or folder depth limit.")
+        }
+        guard !FilesAccess.isPhotosLibraryName(name) else { throw FilesError.photosLibrary(displayPath) }
+        guard let info = try source.status(of: name, displayPath: displayPath) else {
+            throw FilesError.changedWhileWorking(displayPath)
+        }
+        if info.isDirectory {
+            let folder = try source.child(name, displayPath: displayPath)
+            guard mkdirat(destination.fd, destinationName, 0o755) == 0 else {
+                throw FilesError.posix(errno, displayPath)
+            }
+            let output = try destination.child(destinationName, displayPath: displayPath)
+            counts.folders += 1
+            for entry in try folder.entryNames(displayPath: displayPath, maximum: maximumEntries - counts.entries)
+                .sorted()
+            {
+                try copyEntry(
+                    entry,
+                    in: folder,
+                    to: entry,
+                    in: output,
+                    displayPath: displayPath + "/" + entry,
+                    maximumEntries: maximumEntries,
+                    depth: depth + 1,
+                    counts: &counts
+                )
+            }
+        } else if info.isRegularFile {
+            let input = try source.openFile(name, flags: O_RDONLY, displayPath: displayPath)
+            defer { close(input) }
+            var pinned = Darwin.stat()
+            guard fstat(input, &pinned) == 0, pinned.st_ino == info.st_ino, pinned.st_dev == info.st_dev else {
+                throw FilesError.changedWhileWorking(displayPath)
+            }
+            let output = try destination.openFile(
+                destinationName,
+                flags: O_WRONLY | O_CREAT | O_EXCL,
+                mode: 0o600,
+                displayPath: displayPath
+            )
+            defer { close(output) }
+            guard fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_DATA | COPYFILE_XATTR)) == 0,
+                fchmod(output, pinned.st_mode & 0o777) == 0, fsync(output) == 0
+            else { throw FilesError.posix(errno, displayPath) }
+            counts.files += 1
+            counts.bytes += Int(pinned.st_size)
+        } else if depth > 0 {
+            // A link inside a tree may point somewhere different after being copied.
+            counts.skipped += 1
+        } else {
+            throw FilesError.changedWhileWorking(displayPath)
+        }
+    }
+
+    private static func removeCopyContents(in folder: FilesDirectory) {
+        for name in (try? folder.entryNames(displayPath: folder.path)) ?? [] {
+            if let directory = try? folder.child(name, displayPath: name) {
+                removeCopyContents(in: directory)
+                unlinkat(folder.fd, name, AT_REMOVEDIR)
+            } else {
+                unlinkat(folder.fd, name, 0)
+            }
+        }
+    }
+
     /// Moves an item to the Trash, from which the person can put it back.
     ///
     /// The Trash API takes a path, and a sandboxed app can't rename into the real Trash by descriptor:
